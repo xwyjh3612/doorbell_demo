@@ -4,6 +4,7 @@ import android.content.Context;
 import android.media.AudioAttributes;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.webrtc.*;
@@ -11,9 +12,16 @@ import org.webrtc.audio.JavaAudioDeviceModule;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Native audio only. No video-call signaling, camera or video renderers. */
 final class AudioPeer {
+    private static final int VOICE_SEND_LIMIT_BPS = 24_000;
+    private static final int VOICE_PACKET_TIME_MS = 40;
+    private static final Pattern MEDIA_LINE = Pattern.compile("(?m)^m=([^\\r\\n]+)(\\r?\\n)");
+    private static final Pattern PACKET_TIME = Pattern.compile("(?m)^a=ptime:[0-9]+\\r?\\n");
+    private static final Pattern MAX_PACKET_TIME = Pattern.compile("(?m)^a=maxptime:([0-9]+)\\r?$");
     interface Listener {
         void signal(String type, String value);
         void state(String state);
@@ -116,7 +124,12 @@ final class AudioPeer {
         constraints.optional.add(new MediaConstraints.KeyValuePair("googNoiseSuppression", "true"));
         source = factory.createAudioSource(constraints);
         track = factory.createAudioTrack("voice-audio", source);
-        pc.addTrack(track, Collections.singletonList("voice-intercom"));
+        RtpSender sender = pc.addTrack(track, Collections.singletonList("voice-intercom"));
+        RtpParameters parameters = sender.getParameters();
+        if (!parameters.encodings.isEmpty()) {
+            parameters.encodings.get(0).maxBitrateBps = VOICE_SEND_LIMIT_BPS;
+            if (!sender.setParameters(parameters)) Log.w("AudioPeer", "Unable to cap audio send bitrate");
+        }
     }
 
     private SdpObserver observer(Runnable set, java.util.function.Consumer<SessionDescription> created) {
@@ -169,7 +182,28 @@ final class AudioPeer {
             for (String candidate : pendingCandidates) addCandidate(candidate);
             pendingCandidates.clear();
             if (offer) create(true);
-        }, null), new SessionDescription(offer ? SessionDescription.Type.OFFER : SessionDescription.Type.ANSWER, sdp));
+        }, null), new SessionDescription(offer ? SessionDescription.Type.OFFER : SessionDescription.Type.ANSWER,
+                withVoicePacketTime(sdp)));
+    }
+
+    static String withVoicePacketTime(String sdp) {
+        // Ask the local encoder to group audio into fewer packets for the ML307 AT link.
+        // This description stays inside the app; signaling keeps the original SDP.
+        Matcher media = MEDIA_LINE.matcher(sdp);
+        if (!media.find() || !media.group(1).startsWith("audio ") || media.find()) return sdp;
+        Matcher limit = MAX_PACKET_TIME.matcher(sdp);
+        while (limit.find()) {
+            try {
+                if (Integer.parseInt(limit.group(1)) < VOICE_PACKET_TIME_MS) return sdp;
+            } catch (NumberFormatException invalidLimit) {
+                return sdp;
+            }
+        }
+        String withoutOldPacketTime = PACKET_TIME.matcher(sdp).replaceAll("");
+        Matcher audio = MEDIA_LINE.matcher(withoutOldPacketTime);
+        if (!audio.find()) return sdp;
+        return withoutOldPacketTime.substring(0, audio.end()) + "a=ptime:" + VOICE_PACKET_TIME_MS + audio.group(2)
+                + withoutOldPacketTime.substring(audio.end());
     }
 
     void candidate(String value) {

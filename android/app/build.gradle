@@ -6,8 +6,8 @@ android {
         applicationId 'com.youkong.voiceintercom'
         minSdk 24
         targetSdk 35
-        versionCode 11
-        versionName '0.11-demo'
+        versionCode 12
+        versionName '0.12-demo'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

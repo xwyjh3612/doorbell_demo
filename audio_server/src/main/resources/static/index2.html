@@ -3,23 +3,33 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>语音对讲 · 网页控制台</title>
+  <title>语音对讲</title>
   <meta name="theme-color" content="#0d151c">
   <style>
     :root{color-scheme:dark;--bg:#0d151c;--panel:#15212b;--line:#304250;--ink:#f0f6fa;--muted:#adbecb;--accent:#79e5c3;--blue:#bedcff;--warn:#ffcc8a;--error:#ffaca6}
     *{box-sizing:border-box}body{margin:0;color:var(--ink);background:radial-gradient(ellipse at 18% 0%,#1b3940,transparent 60%),var(--bg);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
     .container{width:min(1080px,100% - 48px);margin:auto;padding:24px 0 54px}
     .topbar,.section-head,.toolbar,.call-controls,.audio-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-    .topbar{justify-content:space-between;padding-bottom:38px}.brand{display:flex;align-items:center;gap:11px;font-weight:700}.brand-icon,.signal-icon{display:grid;place-items:center;color:var(--accent);background:#203d3d;border:1px solid #41645e;border-radius:12px;width:38px;height:38px}.brand-icon svg,.signal-icon svg{width:22px;height:22px}.kicker{margin:0 0 8px;color:var(--accent);font-size:12px;font-weight:750;letter-spacing:.15em}
-    h1,h2,p{margin:0}.intro{padding-bottom:24px}h1{font-size:clamp(30px,5vw,48px);line-height:1.1;letter-spacing:-.035em;margin:0 0 11px}.muted,.field-note{color:var(--muted)}.field-note{font-size:13px;margin-top:10px}
+    .topbar{justify-content:space-between;padding-bottom:16px}.brand{display:flex;align-items:center;gap:11px;font-weight:700}.brand-icon,.signal-icon{display:grid;place-items:center;color:var(--accent);background:#203d3d;border:1px solid #41645e;border-radius:12px;width:38px;height:38px}.brand-icon svg,.signal-icon svg{width:22px;height:22px}
+    h2,p{margin:0}.muted,.field-note{color:var(--muted)}.field-note{font-size:13px;margin-top:10px}
     .layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;align-items:start}.side{display:grid;gap:16px;min-width:0}
     .card{padding:22px;border:1px solid var(--line);border-radius:19px;background:var(--panel);min-width:0}.primary{background:linear-gradient(145deg,#1e3338,#16242e 66%);min-height:386px;display:flex;flex-direction:column;justify-content:space-between;gap:24px}.section-head{justify-content:space-between;margin-bottom:16px}.card-title{font-size:17px;font-weight:730}.primary .card-title{font-size:21px}.signal-icon{width:58px;height:58px;border-radius:18px;margin-bottom:15px}.signal-icon svg{width:30px;height:30px}
     label{display:block;font-size:13px;color:var(--muted);margin-bottom:5px}.form-group+.form-group{margin-top:12px}input,select{width:100%;min-height:42px;border:1px solid #49606e;background:#101d25;color:var(--ink);border-radius:9px;font:inherit;padding:8px 11px}#targetDeviceId{font-variant-numeric:tabular-nums;font-size:18px;letter-spacing:.025em}.toolbar,.call-controls{margin-top:14px}.split-fields{display:grid;grid-template-columns:2fr 1fr;gap:10px;margin-bottom:10px}.split-fields .form-group{margin-top:0}
     button{min-height:41px;border:1px solid #49606e;border-radius:9px;background:#233543;color:var(--ink);font:inherit;font-size:14px;font-weight:680;padding:8px 13px;cursor:pointer}button:hover:not(:disabled){filter:brightness(1.15)}button:disabled{opacity:.48;cursor:default}button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.btn-success{background:var(--accent);border-color:var(--accent);color:#102b25}.btn-danger{color:var(--error)}.btn-warning{color:var(--warn)}
     .status{display:inline-flex;align-items:center;gap:7px;min-height:28px;padding:3px 10px;border:1px solid #465661;border-radius:999px;color:var(--muted);font-size:12px;font-weight:700;max-width:100%;overflow-wrap:anywhere}.status:before{content:"";height:7px;width:7px;flex:none;background:currentColor;border-radius:50%}.status-connected{color:var(--accent)}.status-connecting,.status-calling,.status-pending{color:var(--warn)}.status-error{color:var(--error)}
-    .audio-controls{color:var(--muted);font-size:12px;margin-top:14px}.audio-meter{height:6px;border-radius:9px;background:#334752;overflow:hidden;flex:1}.audio-meter-fill{width:0;height:100%;background:var(--accent)}
+    .audio-controls{color:var(--muted);font-size:13px;flex-wrap:nowrap}.audio-controls+.audio-controls{margin-top:13px}.audio-controls>span{min-width:5.4em}.audio-meter{height:8px;border-radius:9px;background:#334752;overflow:hidden;flex:1}.audio-meter-fill{width:100%;height:100%;background:var(--accent);transform:scaleX(0);transform-origin:left}.audio-controls+.audio-controls .audio-meter-fill{background:var(--blue)}
     details{margin-top:16px}summary{cursor:pointer;font-weight:700}details[open]>summary{margin-bottom:17px}.side details{margin:0}.log-container{max-height:260px;overflow:auto;border-radius:10px;background:#0c151d;color:var(--blue);padding:12px;min-height:60px;font:12px/1.7 ui-monospace,monospace;overflow-wrap:anywhere}.log-time,.log-info{color:var(--muted)}.log-success{color:var(--accent)}.log-warn{color:var(--warn)}.log-error{color:var(--error)}
-    @media(max-width:740px){.container{width:calc(100% - 28px);padding-top:16px}.topbar{padding-bottom:25px}.layout{grid-template-columns:minmax(0,1fr)}.primary{min-height:auto}.card{padding:17px;border-radius:15px}.section-head{margin-bottom:12px}}
+    @media(max-width:740px){.container{width:calc(100% - 28px);padding-top:16px}.topbar{padding-bottom:12px}.layout{grid-template-columns:minmax(0,1fr)}.primary{min-height:auto}.card{padding:17px;border-radius:15px}.section-head{margin-bottom:12px}}
+    .call-timing{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:16px 0 0}
+    .call-timing>div{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#13212b}
+    .call-timing dt{color:var(--muted);font-size:12px}.call-timing dd{margin:2px 0 0;font-size:19px;font-weight:700;font-variant-numeric:tabular-nums}
+    .call-timing[data-phase="active"] #callDuration{color:var(--accent)}
+    .sensing{margin-top:16px}.sensing-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:20px}.sensing-grid>*{min-width:0}.sensing-panel{padding:14px;border-radius:12px;background:#13212b;border:1px solid var(--line)}
+    .radar-hero{display:flex;align-items:center;gap:12px;margin-bottom:12px}.radar-icon{display:grid;place-items:center;width:54px;height:54px;flex:none;border-radius:50%;border:1px solid currentColor;color:var(--muted);background:#253544}.radar-icon svg{width:28px;height:28px}.radar-hero[data-state="still"] .radar-icon,.radar-hero[data-state="present"] .radar-icon{color:var(--accent);background:#203d3d}.radar-hero[data-state="moving"] .radar-icon{color:var(--blue);background:#233c54}
+    .radar-hero strong{font-size:20px}.radar-hero p,.sensing-note{font-size:12px;color:var(--muted)}.radar-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:0 0 10px}.radar-metrics>div{padding:7px;border:1px solid var(--line);border-radius:8px}.radar-metrics dt{color:var(--muted);font-size:12px}.radar-metrics dd{margin:2px 0 0;font-size:18px;font-weight:700;font-variant-numeric:tabular-nums}.radar-metrics small{display:block;color:var(--muted);font-size:10px;font-weight:400}.radar-metrics dd[data-cached]{color:var(--muted)}
+    .radar-metrics [data-cached]{color:var(--muted)}.radar-trends{display:grid;grid-template-columns:1fr 1fr;gap:10px}.radar-trends figure{margin:0;min-width:0}.radar-trends figcaption{font-size:12px;color:var(--muted)}.radar-trends canvas{display:block;width:100%;height:36px;border-radius:5px;background:#1c2c3a;margin:4px 0}
+    .radar-history h3{font-size:15px;margin:0}.radar-history .toolbar{margin:8px 0;gap:6px}.radar-history .toolbar button{min-height:36px;font-size:12px;padding:5px 9px}.radar-history [aria-pressed="true"]{color:var(--accent);border-color:#548b7d}.radar-history input{width:auto;min-width:0;max-width:100%;min-height:36px;font:inherit;font-size:12px;padding:5px 7px}.radar-history canvas{display:block;width:100%;height:20px;border-radius:4px;background:#344557;cursor:pointer}.history-axis,.history-legend{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin:4px 0}.history-legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}.history-rows{display:grid;gap:4px;margin-top:7px;max-height:216px;overflow:auto}.history-rows button{text-align:left;font-size:12px;min-height:28px;font-weight:450;padding:4px 8px}.sensing-note+.sensing-note{margin-top:4px}
+    @media(max-width:740px){.sensing-grid{grid-template-columns:minmax(0,1fr);gap:10px}}
   </style>
 </head>
 <body>
@@ -28,19 +38,18 @@
     <div class="brand"><span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 12h3m3-5v10m4-13v16m4-12v8m3-4h1"/></svg></span>语音对讲</div>
     <span id="connectionStatus" class="status status-disconnected" role="status">未连接</span>
   </header>
-  <div class="intro">
-    <p class="kicker">VOICE INTERCOM</p>
-    <h1>网页控制台</h1>
-    <p class="muted">用浏览器呼叫设备，或在这里接听设备来电。</p>
-  </div>
   <div class="layout">
     <section class="card primary" aria-labelledby="callTitle">
       <div>
-        <div class="section-head"><h2 id="callTitle" class="card-title">设备通话</h2><span id="callStatus" class="status status-disconnected" role="status">空闲</span></div>
+        <div class="section-head"><h2 id="callTitle" class="card-title">设备对讲</h2><span id="callStatus" class="status status-disconnected" role="status">空闲</span></div>
         <span class="signal-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M6 11v1a6 6 0 0 0 12 0v-1m-6 7v3.5m-3 0h6"/></svg></span>
         <label for="targetDeviceId">目标设备 ID</label>
         <input type="text" id="targetDeviceId" value="esp32_001" placeholder="输入设备 ID" spellcheck="false" autocomplete="off">
         <p class="field-note">打开页面会自动连接服务。首次通话请允许浏览器使用麦克风。</p>
+        <dl class="call-timing" id="callTiming">
+          <div><dt id="callConnectedLabel">接通时间</dt><dd><time id="callConnectedAt">—</time></dd></div>
+          <div><dt id="callDurationLabel">通话时长</dt><dd id="callDuration">—</dd></div>
+        </dl>
       </div>
       <div class="call-controls">
         <button class="btn btn-success" id="btnCall" onclick="startCall()" disabled>呼叫设备</button>
@@ -57,15 +66,46 @@
           <button class="btn btn-danger" id="btnDisconnect" onclick="disconnectWebSocket()" disabled>断开</button>
         </div>
       </section>
-      <section class="card" aria-labelledby="audioTitle">
-        <div class="section-head"><h2 id="audioTitle" class="card-title">音频设备</h2></div>
-        <div class="form-group"><label for="audioInputSelect">麦克风</label><select id="audioInputSelect"><option value="">默认麦克风</option></select></div>
-        <div class="form-group"><label for="audioOutputSelect">扬声器</label><select id="audioOutputSelect"><option value="">默认扬声器</option></select></div>
-        <div class="audio-controls"><span>麦克风电平</span><div class="audio-meter" aria-hidden="true"><div class="audio-meter-fill" id="audioMeterFill"></div></div></div>
-        <div class="toolbar"><button onclick="refreshDevices(true)">刷新设备</button><button onclick="testAudio()">测试扬声器</button></div>
+      <section class="card" aria-label="音频电平">
+        <div class="audio-controls"><span id="micLabel">麦克风电平</span><div class="audio-meter" id="micMeter" role="meter" aria-labelledby="micLabel" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="audio-meter-fill"></div></div></div>
+        <div class="audio-controls"><span id="speakerLabel">扬声器电平</span><div class="audio-meter" id="speakerMeter" role="meter" aria-labelledby="speakerLabel" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="audio-meter-fill"></div></div></div>
       </section>
     </div>
   </div>
+  <section class="card sensing" aria-labelledby="sensingTitle">
+    <div class="section-head"><h2 id="sensingTitle" class="card-title">空间感知</h2><span id="radarBadge" class="status">等待上报</span></div>
+    <div class="sensing-grid">
+      <div class="sensing-panel">
+        <div class="radar-hero" id="radarHero">
+          <span class="radar-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="16" cy="16" r="14" opacity=".36"/><circle cx="16" cy="16" r="10" opacity=".6"/><path stroke-linecap="round" d="M16 15v6m-4-4 4-2 4 2m-6 8 2-4 2 4"/><circle cx="16" cy="10.5" r="2.2"/></svg></span>
+          <div><strong id="radarState">待确认</strong><p id="radarNote">等待终端上传感知状态</p></div>
+        </div>
+        <div id="radarVitals" hidden>
+          <dl class="radar-metrics">
+            <div><dt>呼吸频率</dt><dd><span id="radarBreath">—</span><small>次/分</small></dd></div>
+            <div><dt>心率</dt><dd><span id="radarHeart">—</span><small>次/分</small></dd></div>
+            <div><dt>目标距离</dt><dd><span id="radarDistance">—</span><small>厘米</small></dd></div>
+          </dl>
+          <div class="radar-trends">
+            <figure><figcaption>呼吸趋势</figcaption><canvas id="radarBreathTrend" width="270" height="72" aria-label="近两分钟呼吸频率"></canvas></figure>
+            <figure><figcaption>心率趋势</figcaption><canvas id="radarHeartTrend" width="270" height="72" aria-label="近两分钟心率"></canvas></figure>
+          </div>
+          <p class="sensing-note">近 2 分钟实际上报值 · 静坐并让雷达朝向胸口</p>
+        </div>
+      </div>
+      <div class="sensing-panel radar-history">
+        <h3>感知时间线</h3>
+        <div class="toolbar" aria-label="记录范围"><button id="radarLastHour" aria-pressed="true">近 1 小时</button><button id="radarToday" aria-pressed="false">今天</button><input type="date" id="radarDate" aria-label="选择历史日期"></div>
+        <canvas id="radarTimeline" width="1200" height="24" aria-label="人体感知时间线"></canvas>
+        <div id="radarAxis" class="history-axis"></div>
+        <div id="radarLegend" class="history-legend"></div>
+        <p id="radarHistoryStatus" class="sensing-note">正在读取感知记录…</p>
+        <p id="radarHistoryDetail" class="sensing-note"></p>
+        <div id="radarHistoryRows" class="history-rows"></div>
+        <p class="sensing-note">历史保存 30 天 · 无上报时段显示为无数据</p>
+      </div>
+    </div>
+  </section>
   <details class="card">
     <summary>高级设置</summary>
     <div class="split-fields">
@@ -96,13 +136,12 @@
   let ws = null;
   let pc = null;
   let localStream = null;
-  let remoteStream = null;
+  let remoteAudio = null;
   let currentCallState = 'idle'; // idle, calling, ringing, connected
   let incomingOffer = null;
   let pendingCallerId = null; // 存储振铃阶段的来电方ID（无offer）
   let audioContext = null;
-  let analyser = null;
-  let dataArray = null;
+  const audioMeters = new Map();
   let animationId = null;
   let iceServers = null;
   let iceRequest = null;
@@ -111,6 +150,11 @@
   let activeCallId = null;
   let connectTimer = null;
   let callOperation = null;
+  let callStartedAt = null;
+  let callDurationTimer = null;
+  const callTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+  });
   const defaultWebId = 'web_' + Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, '0')).join('');
   const demoDevice = location.hostname === 'voice.2811.top' ? '189833342344184' : null;
   let registered = false;
@@ -445,7 +489,7 @@
       log('info', '开始设置远程SDP');
       const remoteDesc = new RTCSessionDescription({
         type: 'offer',
-        sdp: browserRemoteSdp(offer.sdp)
+        sdp: browserRemoteSdp(offer.sdp, offer.from)
       });
 
       await peer.setRemoteDescription(remoteDesc);
@@ -537,6 +581,20 @@
     return candidates;
   }
 
+  // 控制浏览器发往 4G 对讲设备的音频流量，减轻弱链路上的语音积压。
+  const voiceUplinkMaxBitrate = 24000;
+
+  async function configureVoiceSender(sender) {
+    const parameters = sender.getParameters();
+    if (!parameters.encodings?.length) return;
+    parameters.encodings[0].maxBitrate = voiceUplinkMaxBitrate;
+    try {
+      await sender.setParameters(parameters);
+    } catch (error) {
+      log('warn', '未能限制音频发送码率: ' + error.message);
+    }
+  }
+
   // ==================== 创建PeerConnection（优化ICE处理） ====================
   async function createPeerConnection(signal) {
     try {
@@ -552,20 +610,23 @@
 
       // 添加本地流
       if (localStream) {
-        localStream.getTracks().forEach(track => {
-          pc.addTrack(track, localStream);
+        for (const track of localStream.getAudioTracks()) {
+          const sender = peer.addTrack(track, localStream);
+          await configureVoiceSender(sender);
+          signal.throwIfAborted();
           log('info', '添加本地音频轨道到PeerConnection');
-        });
+        }
       }
 
       // 监听远程流
       pc.ontrack = (event) => {
         if (pc !== peer) return;
         log('info', '收到远程音频流');
-        remoteStream = event.streams[0];
-        const audioElement = new Audio();
-        audioElement.srcObject = remoteStream;
-        audioElement.play().catch(e => log('warn', '播放远程音频失败: ' + e.message));
+        const stream = event.streams[0] || new MediaStream([event.track]);
+        remoteAudio ||= new Audio();
+        remoteAudio.srcObject = stream;
+        remoteAudio.play().catch(e => log('warn', '播放远程音频失败: ' + e.message));
+        attachAudioMeter('speakerMeter', stream);
         log('success', '远程音频流播放成功');
       };
 
@@ -678,14 +739,12 @@
       localStream.getTracks().forEach(track => track.stop());
       localStream = null;
     }
-    if (audioContext) {
-      audioContext.close();
-      audioContext = null;
+    if (remoteAudio) {
+      remoteAudio.pause();
+      remoteAudio.srcObject = null;
+      remoteAudio = null;
     }
-    if (animationId) {
-      cancelAnimationFrame(animationId);
-      animationId = null;
-    }
+    stopAudioMeters();
 
     // 清空临时变量
     pendingCallerId = null;
@@ -719,7 +778,7 @@
       localStream = stream;
 
       // 初始化音频分析
-      initAudioMeter();
+      attachAudioMeter('micMeter', stream);
 
       log('success', '本地音频流获取成功');
     } catch (error) {
@@ -728,32 +787,52 @@
     }
   }
 
-  function initAudioMeter() {
+  function attachAudioMeter(id, stream) {
     try {
-      audioContext = new (window.AudioContext || window.webkitAudioContext)();
-      analyser = audioContext.createAnalyser();
-      analyser.fftSize = 256;
-
-      const source = audioContext.createMediaStreamSource(localStream);
+      audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+      audioMeters.get(id)?.source.disconnect();
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 512;
+      const source = audioContext.createMediaStreamSource(stream);
       source.connect(analyser);
-
-      dataArray = new Uint8Array(analyser.frequencyBinCount);
-      updateAudioMeter();
+      audioMeters.set(id, {source, analyser, samples: new Float32Array(analyser.fftSize)});
+      resumeAudioMeters();
+      if (animationId === null) animationId = requestAnimationFrame(updateAudioMeters);
     } catch (e) {
       log('warn', '音频音量计初始化失败: ' + e.message);
     }
   }
 
-  function updateAudioMeter() {
-    if (!analyser) return;
+  function resumeAudioMeters() {
+    if (audioContext?.state === 'suspended') audioContext.resume().catch(() => {});
+  }
 
-    analyser.getByteFrequencyData(dataArray);
-    const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
-    const percentage = (average / 255) * 100;
+  function setAudioLevel(id, level) {
+    const meter = document.getElementById(id);
+    if (String(level) === meter.getAttribute('aria-valuenow')) return;
+    meter.setAttribute('aria-valuenow', level);
+    meter.firstElementChild.style.transform = `scaleX(${level / 100})`;
+  }
 
-    document.getElementById('audioMeterFill').style.width = percentage + '%';
+  function updateAudioMeters() {
+    for (const [id, {analyser, samples}] of audioMeters) {
+      analyser.getFloatTimeDomainData(samples);
+      let energy = 0;
+      for (const sample of samples) energy += sample * sample;
+      const db = 10 * Math.log10(energy / samples.length);
+      setAudioLevel(id, Math.round(100 * Math.max(0, Math.min(1, (db + 60) / 54))));
+    }
+    animationId = requestAnimationFrame(updateAudioMeters);
+  }
 
-    animationId = requestAnimationFrame(updateAudioMeter);
+  function stopAudioMeters() {
+    if (animationId !== null) cancelAnimationFrame(animationId);
+    animationId = null;
+    audioMeters.clear();
+    if (audioContext) audioContext.close().catch(() => {});
+    audioContext = null;
+    setAudioLevel('micMeter', 0);
+    setAudioLevel('speakerMeter', 0);
   }
 
   function matchesCall(message) {
@@ -771,7 +850,7 @@
       const sdp = message.data || message.sdp;
       await peer.setRemoteDescription(new RTCSessionDescription({
         type: 'answer',
-        sdp: browserRemoteSdp(sdp)
+        sdp: browserRemoteSdp(sdp, message.from || activePeer)
       }));
       if (pc !== peer) return;
       await flushRemoteCandidates();
@@ -837,9 +916,19 @@
       /^turn:turn\.vcall\.75prc\.cn:3478(?:\?transport=udp)?$/i.test(url)));
   }
 
-  function browserRemoteSdp(sdp) {
+  function browserRemoteSdp(sdp, deviceId) {
     sdp = voiceOnlyRemoteSdp(sdp);
     if (!browserCompatTurn(iceServers) || !/^a=candidate:.*\btyp relay\b/m.test(sdp)) return sdp;
+    if (deviceId === demoDevice && /(?:Chrome|Chromium|Edg)\//.test(navigator.userAgent)) {
+      const media = sdp.match(/^m=.+$/gm) || [];
+      const maxPacketTime = sdp.match(/^a=maxptime:(\d+)/m);
+      if (media.length === 1 && media[0].startsWith('m=audio ') && (!maxPacketTime || Number(maxPacketTime[1]) >= 40)) {
+        // The ML307 AT path processes each datagram separately. Group two
+        // Opus frames per browser packet. The received SDP is adjusted locally.
+        sdp = sdp.replace(/^a=ptime:\d+\r?\n/gm, '')
+          .replace(/^(m=audio[^\r\n]*)(\r?\n)/m, '$1$2a=ptime:40$2');
+      }
+    }
     // Use the device relay already present in SDP. Parallel checks against its
     // cellular NAT address cannot improve this path and can overlap on the modem.
     return sdp.replace(/^a=candidate:(?![^\r\n]*\btyp relay\b)[^\r\n]*\r?\n/gm, '');
@@ -957,66 +1046,6 @@
     }, 15000);
   }
 
-  // ==================== 音频设备管理 ====================
-  async function refreshDevices(requestPermission = false) {
-    let probe;
-    try {
-      if (requestPermission) probe = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const devices = await navigator.mediaDevices.enumerateDevices();
-
-      const audioInputs = devices.filter(d => d.kind === 'audioinput');
-      const audioOutputs = devices.filter(d => d.kind === 'audiooutput');
-
-      const inputSelect = document.getElementById('audioInputSelect');
-      const outputSelect = document.getElementById('audioOutputSelect');
-
-      inputSelect.replaceChildren(new Option('默认麦克风', ''));
-      outputSelect.replaceChildren(new Option('默认扬声器', ''));
-
-      audioInputs.forEach((device, index) => {
-        const option = document.createElement('option');
-        option.value = device.deviceId;
-        option.text = device.label || `麦克风 ${index + 1}`;
-        inputSelect.appendChild(option);
-      });
-
-      audioOutputs.forEach((device, index) => {
-        const option = document.createElement('option');
-        option.value = device.deviceId;
-        option.text = device.label || `扬声器 ${index + 1}`;
-        outputSelect.appendChild(option);
-      });
-
-      log('success', `刷新设备完成: ${audioInputs.length} 个麦克风, ${audioOutputs.length} 个扬声器`);
-    } catch (error) {
-      log('error', '刷新设备失败: ' + error.message);
-    } finally {
-      if (probe) probe.getTracks().forEach(track => track.stop());
-    }
-  }
-
-  function testAudio() {
-    // 简单的音频测试 - 播放一个提示音
-    try {
-      const audioContext = new (window.AudioContext || window.webkitAudioContext)();
-      const oscillator = audioContext.createOscillator();
-      const gainNode = audioContext.createGain();
-
-      oscillator.connect(gainNode);
-      gainNode.connect(audioContext.destination);
-
-      oscillator.frequency.value = 440;
-      gainNode.gain.value = 0.1;
-
-      oscillator.start();
-      oscillator.stop(audioContext.currentTime + 0.5);
-
-      log('info', '音频测试: 播放 440Hz 测试音');
-    } catch (e) {
-      log('error', '音频测试失败: ' + e.message);
-    }
-  }
-
   function playRingtone() {
     // 简单的铃声
     try {
@@ -1076,7 +1105,47 @@
     }
   }
 
+  function updateCallDuration() {
+    const seconds = Math.floor((performance.now() - callStartedAt) / 1000);
+    const pad = value => String(value).padStart(2, '0');
+    const minutes = Math.floor(seconds / 60);
+    document.getElementById('callDuration').textContent = minutes < 60
+      ? `${pad(minutes)}:${pad(seconds % 60)}`
+      : `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}:${pad(seconds % 60)}`;
+  }
+
+  function updateCallTiming(state) {
+    const timing = document.getElementById('callTiming');
+    if (state === 'connected' && callStartedAt === null) {
+      callStartedAt = performance.now();
+      const now = new Date();
+      const connectedAt = document.getElementById('callConnectedAt');
+      connectedAt.dateTime = now.toISOString();
+      connectedAt.textContent = callTimeFormat.format(now);
+      timing.dataset.phase = 'active';
+      updateCallDuration();
+      callDurationTimer = setInterval(updateCallDuration, 1000);
+    } else if (state === 'idle' && callStartedAt !== null) {
+      clearInterval(callDurationTimer);
+      callDurationTimer = null;
+      updateCallDuration();
+      callStartedAt = null;
+      timing.dataset.phase = 'ended';
+      document.getElementById('callConnectedLabel').textContent = '上次接通时间';
+      document.getElementById('callDurationLabel').textContent = '上次通话时长';
+    } else if (currentCallState === 'idle' && (state === 'ringing' || state === 'calling')) {
+      const connectedAt = document.getElementById('callConnectedAt');
+      connectedAt.removeAttribute('datetime');
+      connectedAt.textContent = '—';
+      document.getElementById('callDuration').textContent = '—';
+      document.getElementById('callConnectedLabel').textContent = '接通时间';
+      document.getElementById('callDurationLabel').textContent = '通话时长';
+      delete timing.dataset.phase;
+    }
+  }
+
   function updateCallStatus(state, text) {
+    updateCallTiming(state);
     currentCallState = state;
     const statusEl = document.getElementById('callStatus');
     statusEl.textContent = text;
@@ -1187,6 +1256,284 @@
     });
   }
 
+  // The same read-only observation channels as the Android app.
+  const radarStates = {
+    absent: ['无人', '#839ab1'], still: ['静止', '#79e5c3'], moving: ['活动', '#82b9f4'],
+    present: ['有人', '#f0be77'], unknown: ['无数据', '#344557']
+  };
+  const radarFields = [
+    ['breath', 'breath_age_ms', 'radarBreath'], ['heart', 'heart_age_ms', 'radarHeart'],
+    ['distance_cm', 'distance_age_ms', 'radarDistance']
+  ];
+  const radar = {device: '', socket: null, reconnect: null, data: null, observed: 0, trend: [[], []],
+    request: null, history: null, selection: null, range: 'hour', lastQuery: 0, showAll: false};
+  const radarEl = id => document.getElementById(id);
+  const radarValidAge = (age, elapsed, limit = 12000) => Number.isFinite(age) && age >= 0 && age + elapsed < limit;
+
+  function radarAge() {
+    return radar.data?.age_ms >= 0 ? radar.data.age_ms + Math.max(0, performance.now() - radar.observed) : Infinity;
+  }
+
+  function renderRadar() {
+    const sample = radar.data?.radar;
+    const age = radarAge();
+    const live = radar.socket?.readyState === WebSocket.OPEN && radarValidAge(sample?.rx_age_ms, age);
+    const inCall = currentCallState !== 'idle';
+    const state = !live ? 'unknown' : sample.presence === 0 ? 'absent' : sample.activity === 2 ? 'moving'
+      : sample.activity === 1 ? 'still' : sample.presence === 1 ? 'present' : 'unknown';
+    const badge = radarEl('radarBadge');
+    badge.className = 'status' + (live ? ' status-connected' : '');
+    badge.textContent = live ? '感知在线' : inCall && sample ? '通话期间暂停上报' : sample ? '等待更新' : '等待上报';
+    radarEl('radarHero').dataset.state = state;
+    radarEl('radarState').textContent = state === 'unknown' ? '待确认' : radarStates[state][0];
+    const model = sample?.radar === 'r60abd1' ? '60GHz 生命体征' : sample?.radar === 'r24d' ? '24GHz 人体感应' : '感知模块';
+    const motion = live && sample.motion >= 0 && radarValidAge(sample.motion_age_ms, age) ? ` · 体动 ${sample.motion}` : '';
+    radarEl('radarNote').textContent = live ? `${model} · ${Math.floor(age / 1000)} 秒前更新${motion}`
+      : !radar.device ? '请输入有效的目标设备 ID' : !sample ? '等待终端上传感知状态'
+      : inCall ? `${model} · 挂断后更新` : `${model} · 上次数据已过期`;
+    radarEl('radarVitals').hidden = sample?.radar !== 'r60abd1';
+    if (sample?.radar !== 'r60abd1') return;
+    for (const [value, fieldAge, id] of radarFields) {
+      const fresh = live && radarValidAge(sample[fieldAge], age);
+      const cached = !fresh && inCall && sample[value] > 0;
+      const field = radarEl(id);
+      field.textContent = sample[value] > 0 && (fresh || cached) ? `${sample[value]}${cached ? ' *' : ''}` : '—';
+      field.toggleAttribute('data-cached', cached);
+      field.title = cached ? '缓存读数，挂断后刷新' : fresh ? '设备实际上报' : '暂无有效数据';
+    }
+    drawRadarTrend('radarBreathTrend', radar.trend[0], '#79e5c3', 40);
+    drawRadarTrend('radarHeartTrend', radar.trend[1], '#ff9a85', 120);
+  }
+
+  function drawRadarTrend(id, points, color, limit) {
+    const canvas = radarEl(id), ctx = canvas.getContext('2d');
+    const {width, height} = canvas;
+    const from = performance.now() - 120000;
+    while (points.length && points[0].at < from) points.shift();
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    let last = null;
+    for (const {at, value} of points) {
+      const x = Math.min(width - 3, 3 + (at - from) / 120000 * (width - 6));
+      const y = height - 5 - Math.min(1, value / limit) * (height - 10);
+      ctx.beginPath();
+      if (last && at - last.at < 12000) { ctx.moveTo(last.x, last.y); ctx.lineTo(x, y); ctx.stroke(); }
+      else { ctx.arc(x, y, 2.5, 0, 2 * Math.PI); ctx.fill(); }
+      last = {at, x, y};
+    }
+  }
+
+  function connectRadar() {
+    if (!radar.device || radar.socket || document.hidden) return;
+    const url = new URL('telemetry', location.href);
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.searchParams.set('device', radar.device);
+    const socket = radar.socket = new WebSocket(url);
+    socket.onmessage = event => {
+      if (radar.socket !== socket) return;
+      let next;
+      try { next = JSON.parse(event.data); } catch { return; }
+      if (next?.device !== radar.device) return;
+      const sample = next.radar;
+      const prev = radar.data?.radar;
+      if (prev && sample && (sample.radar !== prev.radar || sample.uptime_ms < prev.uptime_ms)) radar.trend = [[], []];
+      const distinct = next.received_at_ms !== radar.data?.received_at_ms;
+      radar.data = next;
+      radar.observed = performance.now();
+      if (distinct && sample?.radar === 'r60abd1' && radarValidAge(sample.rx_age_ms, radarAge())) {
+        for (let i = 0; i < 2; i++) {
+          const [field, age] = radarFields[i];
+          const points = radar.trend[i];
+          if (sample[field] <= 0 || !radarValidAge(sample[age], radarAge())) continue;
+          const at = radar.observed - next.age_ms - sample[age];
+          if (!points.length || at > points.at(-1).at + 100) points.push({at, value: sample[field]});
+        }
+      }
+      renderRadar();
+    };
+    socket.onclose = () => {
+      if (radar.socket !== socket) return;
+      radar.socket = null;
+      renderRadar();
+      if (!document.hidden) radar.reconnect = setTimeout(connectRadar, 5000);
+    };
+  }
+
+  function stopRadarRequests() {
+    clearTimeout(radar.reconnect);
+    const socket = radar.socket;
+    radar.socket = null;
+    socket?.close();
+    radar.request?.abort();
+    radar.request = null;
+  }
+
+  function radarLocalDate(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  }
+
+  function radarHistoryRange() {
+    const now = Date.now();
+    if (radar.range === 'hour') return [now - 3600000, now];
+    const date = radar.range === 'date' ? radarEl('radarDate').value : radarLocalDate(new Date(now));
+    const from = new Date(`${date}T00:00:00`);
+    const end = new Date(from);
+    end.setDate(end.getDate() + 1);
+    return [from.getTime(), Math.max(from.getTime() + 1, Math.min(end.getTime(), now))];
+  }
+
+  function radarSpan(ms) {
+    const seconds = Math.max(0, Math.round(ms / 1000));
+    const minutes = Math.floor(seconds / 60);
+    return minutes >= 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`
+      : minutes > 0 ? `${minutes} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
+  }
+
+  function radarSegmentText(segment) {
+    const time = ms => callTimeFormat.format(new Date(ms));
+    return `${radarStates[segment.state][0]} · ${time(segment.from_ms)} – ${time(segment.to_ms)} · ${radarSpan(segment.to_ms - segment.from_ms)}`;
+  }
+
+  function renderRadarHistory() {
+    const {history} = radar;
+    const canvas = radarEl('radarTimeline'), ctx = canvas.getContext('2d');
+    const axis = radarEl('radarAxis'), rows = radarEl('radarHistoryRows');
+    ctx.fillStyle = radarStates.unknown[1];
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    axis.replaceChildren();
+    rows.replaceChildren();
+    radarEl('radarHistoryDetail').textContent = '';
+    if (!history) return;
+    const {from_ms: from, to_ms: to, segments} = history;
+    if (to <= from) return;
+    const totals = {absent: 0, still: 0, moving: 0, present: 0};
+    const x = ms => (ms - from) / (to - from) * canvas.width;
+    for (const segment of segments) {
+      const {from_ms: start, to_ms: end, state} = segment;
+      ctx.fillStyle = radarStates[state][1];
+      ctx.fillRect(x(start), 0, x(end) - x(start), canvas.height);
+      if (state !== 'unknown') totals[state] += end - start;
+    }
+    for (const ms of [from, (from + to) / 2, to]) {
+      const label = document.createElement('span');
+      label.textContent = callTimeFormat.format(new Date(ms)).slice(0, 5);
+      axis.append(label);
+    }
+    const summary = Object.entries(totals).filter(([, duration]) => duration > 0)
+      .map(([state, duration]) => `${radarStates[state][0]} ${radarSpan(duration)}`);
+    radarEl('radarHistoryStatus').textContent = (summary.join(' · ') || '这个时段暂无感知记录')
+      + (history.storage_ok === false ? ' · 服务器记录可能有缺失' : '');
+    const selected = segments.find(segment => segment.from_ms <= radar.selection && radar.selection < segment.to_ms);
+    radarEl('radarHistoryDetail').textContent = selected ? radarSegmentText(selected) : '点击色带或记录查看时段';
+    const known = segments.filter(segment => segment.state !== 'unknown');
+    for (const segment of known.slice(radar.showAll ? -500 : -4).reverse()) {
+      const row = document.createElement('button');
+      row.textContent = radarSegmentText(segment);
+      row.onclick = () => {
+        radar.selection = segment.from_ms;
+        radarEl('radarHistoryDetail').textContent = radarSegmentText(segment);
+      };
+      rows.append(row);
+    }
+    if (known.length > 4) {
+      const toggle = document.createElement('button');
+      toggle.textContent = radar.showAll ? '收起记录' : `查看更多时段（${known.length}）`;
+      toggle.onclick = () => { radar.showAll = !radar.showAll; renderRadarHistory(); };
+      rows.append(toggle);
+    }
+  }
+
+  async function loadRadarHistory(reset = false) {
+    radar.request?.abort();
+    if (reset) {
+      radar.history = radar.selection = null;
+      radar.showAll = false;
+      renderRadarHistory();
+      radarEl('radarHistoryStatus').textContent = radar.device ? '正在读取感知记录…' : '等待有效的目标设备 ID';
+    }
+    if (!radar.device || document.hidden) return;
+    const [from, to] = radarHistoryRange();
+    const device = radar.device;
+    const request = radar.request = new AbortController();
+    radar.lastQuery = Date.now();
+    const timer = setTimeout(() => request.abort(), 8000);
+    try {
+      const url = new URL(`api/devices/${encodeURIComponent(device)}/radar-history`, location.href);
+      url.search = new URLSearchParams({from_ms: from, to_ms: to});
+      const response = await fetch(url, {cache: 'no-store', signal: request.signal});
+      if (!response.ok) throw new Error('History unavailable');
+      const data = await response.json();
+      if (radar.request !== request || request.signal.aborted || data.device !== device) return;
+      data.segments = data.segments.filter(segment => Object.hasOwn(radarStates, segment.state)
+        && Number.isFinite(segment.from_ms) && Number.isFinite(segment.to_ms) && segment.to_ms > segment.from_ms);
+      radar.history = data;
+      renderRadarHistory();
+    } catch {
+      if (radar.request === request) radarEl('radarHistoryStatus').textContent = radar.history
+        ? '更新失败，显示上次读取的记录' : '感知记录暂时无法读取，请稍后重试';
+    } finally {
+      clearTimeout(timer);
+      if (radar.request === request) radar.request = null;
+    }
+  }
+
+  function syncRadarDevice() {
+    const value = radarEl('targetDeviceId').value.trim();
+    const next = /^[A-Za-z0-9_-]{1,63}$/.test(value) ? value : '';
+    if (radar.device === next && radar.lastQuery) return;
+    stopRadarRequests();
+    radar.device = next;
+    radar.data = null;
+    radar.trend = [[], []];
+    renderRadar();
+    connectRadar();
+    loadRadarHistory(true);
+  }
+
+  function initRadar() {
+    const date = radarEl('radarDate');
+    const limit = new Date();
+    date.max = radarLocalDate(limit);
+    limit.setDate(limit.getDate() - 29);
+    date.min = radarLocalDate(limit);
+    const choose = range => {
+      radar.range = range;
+      radarEl('radarLastHour').setAttribute('aria-pressed', range === 'hour');
+      radarEl('radarToday').setAttribute('aria-pressed', range === 'today');
+      if (range !== 'date') date.value = '';
+      loadRadarHistory(true);
+    };
+    radarEl('radarLastHour').onclick = () => choose('hour');
+    radarEl('radarToday').onclick = () => choose('today');
+    date.onchange = () => { if (date.value && date.checkValidity()) choose('date'); };
+    radarEl('radarTimeline').onclick = event => {
+      if (!radar.history) return;
+      const {from_ms: from, to_ms: to, segments} = radar.history;
+      const bounds = event.currentTarget.getBoundingClientRect();
+      radar.selection = from + (to - from) * (event.clientX - bounds.left) / bounds.width;
+      const selected = segments.find(segment => segment.from_ms <= radar.selection && radar.selection < segment.to_ms);
+      radarEl('radarHistoryDetail').textContent = selected ? radarSegmentText(selected) : '该位置暂无数据';
+    };
+    for (const [label, color] of Object.values(radarStates)) {
+      const tag = document.createElement('span'), dot = document.createElement('i');
+      dot.style.background = color;
+      tag.append(dot, label);
+      radarEl('radarLegend').append(tag);
+    }
+    radarEl('targetDeviceId').addEventListener('change', syncRadarDevice);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopRadarRequests();
+      else { connectRadar(); renderRadar(); loadRadarHistory(); }
+    });
+    setInterval(() => {
+      if (document.hidden) return;
+      renderRadar();
+      if (radar.device && radar.range !== 'date' && !radar.request && Date.now() - radar.lastQuery >= 30000) loadRadarHistory();
+    }, 2000);
+    syncRadarDevice();
+  }
+
   // ==================== 初始化 ====================
   document.addEventListener('DOMContentLoaded', () => {
     const target = new URLSearchParams(window.location.search).get('device')?.trim();
@@ -1196,21 +1543,18 @@
     loadFromLocalStorage(Boolean(target));
     if (target) document.getElementById('targetDeviceId').value = target;
     setupAutoSave();
-    refreshDevices();
     connectWebSocket();
+    initRadar();
 
     // 自动处理浏览器音频上下文暂停问题
-    document.addEventListener('click', () => {
-      if (audioContext && audioContext.state === 'suspended') {
-        audioContext.resume();
-      }
-    }, { once: true });
+    document.addEventListener('click', resumeAudioMeters);
   });
 
   // 页面关闭时清理资源
   window.onbeforeunload = () => {
     closeCall();
     disconnectWebSocket();
+    stopRadarRequests();
   };
 </script>
 </body>
