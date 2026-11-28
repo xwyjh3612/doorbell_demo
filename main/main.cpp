@@ -39,6 +39,9 @@ extern "C" {
 #include "app_config.h"
 #include "common.h"
 #include "esp_capture.h"
+#if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
+#include "help_keyword.h"
+#endif
 #if CONFIG_VOICE_ML307_USB_OBSERVER
 #include "ml307_usb_observer.h"
 #endif
@@ -279,6 +282,12 @@ static int capture_to_player_cli(int argc, char **argv) {
     for (int i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
         ESP_ERROR_CHECK(esp_console_cmd_register(&cmds[i]));
     }
+#if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
+    esp_err_t help_console_ret = voice_help_register_console();
+    if (help_console_ret != ESP_OK) {
+        ESP_LOGW(TAG, "Voice help console unavailable: %s", esp_err_to_name(help_console_ret));
+    }
+#endif
 #if CONFIG_VOICE_RADAR_ENABLE
     esp_err_t radar_console_ret = radar_presence_register_console();
     if (radar_console_ret != ESP_OK) {
@@ -460,6 +469,12 @@ void app_main() {
     ESP_LOGI("I2S_CHECK", "MAX98357 I2S1配置: bclk=%d, ws=%d, dout=%d", 20, 19, 21);
 
     media_sys_buildup();
+#if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
+    esp_err_t help_ret = voice_help_start();
+    if (help_ret != ESP_OK) {
+        ESP_LOGW(TAG, "Voice help preview unavailable: %s", esp_err_to_name(help_ret));
+    }
+#endif
     init_console();
     //network_init(WIFI_SSID, WIFI_PASSWORD, network_event_handler);
 

@@ -9,6 +9,7 @@
 #include "webrtc_mqtt.h"
 #include "app_config.h"
 #include "mqtt_signaling.h"
+#define portTICK_PERIOD_MS 1
 #include "otaupgrade.h"
 #include "door_bell_audio.h"
 
@@ -88,4 +89,6 @@ int esp_webrtc_set_media_provider(esp_webrtc_handle_t, esp_webrtc_media_provider
 int esp_webrtc_set_event_handler(esp_webrtc_handle_t, event_handler_t, void *);
 void *esp_peer_get_default_impl(void);
 int media_sys_get_provider(esp_webrtc_media_provider_t *);
+void media_sys_cancel_call_connected(void);
+void media_sys_play_call_connected(void);
 int stop_music(void);

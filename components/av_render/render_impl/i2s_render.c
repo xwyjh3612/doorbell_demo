@@ -45,6 +45,8 @@ typedef struct {
     bool                         sonic_enable;
     char                        *sonic_out;
     int                          sonic_out_size;
+    void (*before_open)(void *);
+    void (*prepare_pcm)(av_render_audio_frame_t *, const av_render_audio_frame_info_t *, void *);
 } i2s_render_t;
 
 static audio_render_handle_t i2s_render_init(void *cfg, int cfg_size)
@@ -59,6 +61,8 @@ static audio_render_handle_t i2s_render_init(void *cfg, int cfg_size)
     }
     i2s->ref_cb = i2s_cfg->cb;
     i2s->ref_ctx = i2s_cfg->ctx;
+    i2s->before_open = i2s_cfg->before_open;
+    i2s->prepare_pcm = i2s_cfg->prepare_pcm;
     i2s->fixed_clock = i2s_cfg->fixed_clock;
     i2s->play_handle = i2s_cfg->play_handle;
     if (i2s->play_handle == NULL) {
@@ -75,6 +79,9 @@ static int i2s_render_open(audio_render_handle_t render, av_render_audio_frame_i
         return -1;
     }
     i2s_render_t *i2s = (i2s_render_t *)render;
+    if (i2s->before_open) {
+        i2s->before_open(i2s->ref_ctx);
+    }
     // TODO, notes when set clk i2s should not in reading or writing status or else it wil hangup
     ESP_LOGI(TAG, "open channel:%d sample_rate:%d bits:%d", info->channel, (int)info->sample_rate, info->bits_per_sample);
     esp_codec_dev_sample_info_t fs = {
@@ -97,6 +104,9 @@ static int i2s_render_write(audio_render_handle_t render, av_render_audio_frame_
     }
     int ret = ESP_OK;
     i2s_render_t *i2s = (i2s_render_t *)render;
+    if (i2s->prepare_pcm) {
+        i2s->prepare_pcm(audio_data, &i2s->info, i2s->ref_ctx);
+    }
     if (i2s->sonic_enable) {
         int sample_num = audio_data->size / SAMPLE_SIZE(i2s->info);
         esp_ae_sonic_in_data_t in_samples = {

@@ -20,7 +20,7 @@ final class CallReplyRoutes {
         final Set<String> members=new LinkedHashSet<>(); // ringing phones, or the single owner
         boolean groupInvite, acceptSent;
         boolean fromDevice, offered, answered;
-        long created, deviceTimestamp=Long.MIN_VALUE;
+        long created, deviceTimestamp=Long.MIN_VALUE, deviceTimestampAt;
     }
     private final Map<String,Line> devices=new HashMap<>(), clients=new HashMap<>();
     private final Map<String,Long> recent=new LinkedHashMap<>(), drain=new HashMap<>();
@@ -67,6 +67,22 @@ final class CallReplyRoutes {
             sendDevice(l,notice("bye",null,null,null,"offline",clock.getAsLong()),out);
         }
     }
+    void deviceClock(String device,long uptimeSeconds,Delivery out){
+        // Deployed units already send uptime in their boot ICE request. A
+        // later request from the same boot must keep an active call intact.
+        if(uptimeSeconds<0 || uptimeSeconds>30)return;
+        synchronized(lane(device)){
+            long now=clock.getAsLong();Line l;
+            synchronized(this){
+                l=devices.get(device);
+                if(l==null || l.deviceTimestamp==Long.MIN_VALUE || l.deviceTimestamp<0 ||
+                        l.deviceTimestamp>315360000L || now-l.deviceTimestampAt<0 ||
+                        l.deviceTimestamp+(now-l.deviceTimestampAt)/1000-uptimeSeconds<10)return;
+                release(l,now);
+            }
+            for(String p:l.members)tell(l,p,notice("bye",null,null,null,"device_restarted",now),out);
+        }
+    }
     void route(boolean up,String device,String client,SignalingMessage msg,Delivery out){
         synchronized(lane(device)){
             List<Consumer<Delivery>> pending=new ArrayList<>();
@@ -84,11 +100,16 @@ final class CallReplyRoutes {
                 if(!l.offered && "offer".equals(type)){l.offered=true;forward(up,l,msg,pending);}return;
             }
             if(up)pending.add(d->d.alert(device,client,key,now));
-            boolean crossed=l!=null && l.fromDevice!=up && !l.answered && (up ? l.group.equals(client)
-                    : l.owner==null && !l.groupInvite && l.members.contains(client));
+            boolean crossed=l!=null && l.fromDevice!=up && !l.answered && (up ||
+                    (l.owner==null && l.members.contains(client)));
             if(crossed){
-                release(l,now);pending.add(d->{for(String p:l.members)d.phone(p,notice("reject",device,l.group,l.fromDevice?tag:l.id,"busy",now));
-                    sendDevice(l,notice("reject",null,null,null,"busy",now),d);});return;
+                release(l,now);
+                pending.add(d->{
+                    for(String p:l.members)tell(l,p,notice("reject",device,l.group,l.id,"crossed",now),d);
+                    if(!up && tag!=null && !tag.equals(l.id))
+                        d.phone(client,notice("reject",device,d.account(client),tag,"crossed",now));
+                    sendDevice(l,notice("reject",null,null,null,"crossed",now),d);
+                });return;
             }
             if(l!=null || now<drain.getOrDefault(device,0L) || !up && clients.containsKey(client)){
                 if(!up)pending.add(d->d.phone(client,notice("reject",device,out.account(client),tag,"busy",now)));
@@ -98,7 +119,7 @@ final class CallReplyRoutes {
             Line n=new Line();n.device=device;n.group=up?client:out.account(client);if(n.group==null)return;
             n.fromDevice=up;n.created=now;n.id=up || tag==null?UUID.randomUUID().toString():tag;n.offered="offer".equals(type);
             if(up){
-                if(msg.getTimestamp()!=null)n.deviceTimestamp=msg.getTimestamp();
+                if(msg.getTimestamp()!=null){n.deviceTimestamp=msg.getTimestamp();n.deviceTimestampAt=now;}
                 List<String> endpoints=out.recipients(client,device);n.groupInvite=endpoints.size()>1;
                 for(String p:endpoints)if(!clients.containsKey(p))n.members.add(p);
                 if(n.members.isEmpty()){String why=endpoints.isEmpty()?"offline":"busy";
@@ -136,7 +157,7 @@ final class CallReplyRoutes {
             }else return; // No telephone may send ICE to the device before it owns this call.
         }
         if(claim){pending.add(d->tell(l,client,notice("claim_granted",null,null,null,null,now),d));return;}
-        if(answer){l.answered=true;if(up && msg.getTimestamp()!=null)l.deviceTimestamp=msg.getTimestamp();}
+        if(answer){l.answered=true;if(up && msg.getTimestamp()!=null){l.deviceTimestamp=msg.getTimestamp();l.deviceTimestampAt=now;}}
         if(accept)l.acceptSent=true;
         if(terminal(msg))release(l,now);
         forward(up,l,msg,pending);

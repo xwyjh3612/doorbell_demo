@@ -1,0 +1,18 @@
+[Unit]
+Description=Voice intercom browser TURN compatibility listener
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/libexec/voice-web-turn-compat -listen 0.0.0.0:3478 -upstream turn.vcall.75prc.cn:3478
+User=nobody
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+LimitNOFILE=512
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

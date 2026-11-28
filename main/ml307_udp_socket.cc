@@ -1,8 +1,10 @@
 #include "ml307_udp_socket.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "network_4g.h"
 #include "at_modem.h"
 #include "latest_udp_packet.h"
+#include "ice_udp_inbox.h"
 
 #include <atomic>
 #include <string>
@@ -31,6 +33,13 @@ EventGroupHandle_t udp_event = NULL;
 
 struct UdpConnection {
     LatestUdpPacket latest_packet;
+    IceUdpInbox ice_packets;
+    IceChannelBindGate channel_bind;
+    std::atomic<unsigned> ice_drops{0};
+    unsigned oversized_rx = 0;
+    unsigned unwrapped_dtls = 0;
+    std::string pending_dtls;
+    uint32_t pending_dtls_at = 0;
 
     std::string remote_ip;
     uint16_t remote_port = 0;
@@ -105,7 +114,13 @@ public:
         /* 接收回调：设置事件标志 */
         conn->udp->OnMessage([c = conn.get()](const std::string& data) {
             if (data.empty()) return;
-            c->latest_packet.publish(data); // 仍然只留最新包，覆盖未读的旧包
+            if (IceUdpInbox::is_control(data)) {
+                if (!c->ice_packets.enqueue(data)) {
+                    c->ice_drops.fetch_add(1, std::memory_order_relaxed);
+                }
+            } else {
+                c->latest_packet.publish(data); // 语音仍然只留最新包
+            }
             c->last_used = xTaskGetTickCount();
 
             // 设置接收事件
@@ -141,13 +156,44 @@ public:
 
     int recv_any(esp_peer_addr_t *addr, uint8_t *buf, int len) {
         if (!buf || len <= 0) return -1;
+        const uint32_t now = esp_timer_get_time() / 1000;
         for (auto &kv : conns) {
             auto *c = kv.second.get();
             std::string packet;
-            if (c->latest_packet.take(packet)) {
-                int n = std::min(len, (int)packet.size());
-                // The reader owns these bytes independently of the mailbox.
-                memcpy(buf, packet.data(), n);
+            bool ready = false;
+            while (!ready && c->ice_packets.take(packet)) {
+                ready = !c->channel_bind.hold(packet, now);
+                if (!ready) ESP_LOGI(TAG, "等待对端 ICE 应答后交付 TURN 通道确认");
+            }
+            if (!ready) ready = c->channel_bind.take_ready(packet, now);
+            if (!c->pending_dtls.empty()) {
+                if (now - c->pending_dtls_at >= 3500) c->pending_dtls.clear();
+                else if (!ready && !IceUdpInbox::for_peer(c->pending_dtls, len).empty()) {
+                    packet.swap(c->pending_dtls);
+                    c->pending_dtls.clear();
+                    ready = true;
+                }
+            }
+            if (ready || c->latest_packet.take(packet)) {
+                const auto payload = IceUdpInbox::for_peer(packet, len);
+                if (payload.empty()) {
+                    // ICE polling can read before the DTLS task supplies its
+                    // larger buffer. Save one validated record for that read.
+                    if (packet.size() > 1400 && !IceUdpInbox::for_peer(packet, 1500).empty()) {
+                        c->pending_dtls.swap(packet);
+                        c->pending_dtls_at = now;
+                        continue;
+                    }
+                    if (c->oversized_rx++ == 0) {
+                        ESP_LOGW(TAG, "丢弃接收缓冲区装不下的包: %u bytes", (unsigned)packet.size());
+                    }
+                    continue;
+                }
+                if (payload.size() != packet.size() && c->unwrapped_dtls++ == 0) {
+                    ESP_LOGI(TAG, "交付完整 DTLS 记录: %u -> %u bytes",
+                             (unsigned)packet.size(), (unsigned)payload.size());
+                }
+                memcpy(buf, payload.data(), payload.size());
 
                 if (addr) {
                     addr->family = AF_INET;
@@ -155,14 +201,25 @@ public:
                     in_addr_t ip = inet_addr(c->remote_ip.c_str());
                     memcpy(addr->ipv4, &ip, 4);
                 }
-                return n;
+                return payload.size();
             }
         }
         return 0;   // ⭐ 非阻塞：没数据
     }
 
+    uint32_t next_control_wait(uint32_t wait_ms) const {
+        const uint32_t now = esp_timer_get_time() / 1000;
+        for (const auto &kv : conns) {
+            const uint32_t remaining = kv.second->channel_bind.remaining(now);
+            if (remaining != 0 && remaining < wait_ms) wait_ms = remaining;
+        }
+        return wait_ms;
+    }
+
     void close_all() {
         for (auto &kv : conns) {
+            const unsigned drops = kv.second->ice_drops.load(std::memory_order_relaxed);
+            if (drops) ESP_LOGW(TAG, "ICE 控制包接收队列满: %u", drops);
             if (kv.second->udp) {
                 kv.second->udp->Disconnect();
             }
@@ -238,29 +295,24 @@ int udp_socket_recvfrom_nowait(udp_socket_t *sock,
                                int len,
                                bool nowait)
 {
-    // 非阻塞模式：直接检查并返回
-    if (nowait) {
-        return g_udp.recv_any(addr, buf, len);
-    }
+    // A second buffered STUN packet may already be ready with no new event.
+    int ready = g_udp.recv_any(addr, buf, len);
+    if (nowait || ready != 0) return ready;
 
     // 阻塞模式：获取超时时间
-    int timeout_ms = (sock && sock->timeout_sec > 0)
+    uint32_t timeout_ms = (sock && sock->timeout_sec > 0)
                        ? sock->timeout_sec : 0;
 
     // 等待接收事件
-    EventBits_t bits = xEventGroupWaitBits(
+    xEventGroupWaitBits(
         udp_event,
         UDP_EVT_RX,
         pdTRUE,        // 读一次就清除事件标志
         pdFALSE,       // 不等待所有位
-        pdMS_TO_TICKS(timeout_ms)
+        pdMS_TO_TICKS(g_udp.next_control_wait(timeout_ms))
     );
 
-    if (!(bits & UDP_EVT_RX)) {
-        return 0;      // 超时或没有数据
-    }
-
-    // 有事件发生，读取数据
+    // A deferred control packet can also become ready when the wait expires.
     int r = g_udp.recv_any(addr, buf, len);
     return (r > 0) ? r : 0;  // 返回实际读取的数据长度
 }

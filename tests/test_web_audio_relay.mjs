@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+
+const page = readFileSync(new URL('../audio_server/src/main/resources/static/index2.html', import.meta.url), 'utf8');
+const from = page.indexOf('  function audioRelayDescription(');
+const to = page.indexOf('  async function flushRemoteCandidates(', from);
+assert(from >= 0 && to > from, 'Could not locate the production ICE gathering functions');
+const sandbox = {setTimeout, clearTimeout, pc: null};
+runInNewContext(page.slice(from, to), sandbox);
+const {audioRelayDescription, voiceOnlyRemoteSdp, gatherRelayDescription} = sandbox;
+
+const rtcp = 'a=candidate:0 2 UDP 92217342 192.0.2.10 50002 typ relay raddr 0.0.0.0 rport 0';
+const rtp = 'a=candidate:0 1 UDP 92217343 192.0.2.10 50001 typ relay raddr 0.0.0.0 rport 0';
+const makeSdp = (port, ...lines) => ['v=0', `m=audio ${port} UDP/TLS/RTP/SAVPF 109`, 'a=rtcp-mux', ...lines, ''].join('\r\n');
+
+test('keeps only the advertised audio MID in a voice-only device reply', () => {
+  const answer = makeSdp(9, 'a=mid:0', rtp).replace('v=0\r\n', 'v=0\r\na=group:BUNDLE 0 1\r\n');
+  assert.equal(voiceOnlyRemoteSdp(answer), answer.replace('BUNDLE 0 1', 'BUNDLE 0'));
+  const twoSections = answer + 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\n';
+  assert.equal(voiceOnlyRemoteSdp(twoSections), twoSections);
+});
+
+class GatheringPeer extends EventTarget {
+  constructor(sdp) {
+    super();
+    this.localDescription = {sdp};
+    this.iceGatheringState = 'gathering';
+  }
+  async setLocalDescription(description) { this.appliedDescription = description; }
+  candidate(sdp) {
+    this.localDescription = {sdp};
+    this.dispatchEvent(new Event('icecandidate'));
+  }
+  complete() {
+    this.iceGatheringState = 'complete';
+    this.dispatchEvent(new Event('icegatheringstatechange'));
+  }
+}
+
+test('waits for the component 1 relay when Firefox gathers RTCP first', async () => {
+  const peer = sandbox.pc = new GatheringPeer(makeSdp(9, rtcp));
+  const result = gatherRelayDescription(peer, {type:'offer'}, new AbortController().signal);
+  let settled = false;
+  result.then(() => { settled = true; });
+  await new Promise(setImmediate);
+  assert.equal(settled, false);
+  peer.candidate(makeSdp(50001, rtcp, rtp));
+  assert.equal(await result, makeSdp(50001, rtp));
+});
+
+test('a relay in video, in inactive audio, or on the wrong transport cannot satisfy an audio offer', () => {
+  assert.equal(audioRelayDescription(makeSdp(9, rtcp, 'm=video 50001 UDP/TLS/RTP/SAVPF 96', rtp)), null);
+  assert.equal(audioRelayDescription(makeSdp(0, rtp)), null);
+  assert.equal(audioRelayDescription(makeSdp(9, rtp.replace(' UDP ', ' TCP '))), null);
+});
+
+test('does not send a broken offer if gathering completes with only an RTCP relay', async () => {
+  const peer = sandbox.pc = new GatheringPeer(makeSdp(9, rtcp));
+  const result = gatherRelayDescription(peer, {type:'offer'}, new AbortController().signal);
+  await new Promise(setImmediate);
+  peer.complete();
+  await assert.rejects(result, /没有取得可用的中继地址/);
+});
+
+test('hangup aborts gathering even if a usable candidate arrives later', async () => {
+  const peer = sandbox.pc = new GatheringPeer(makeSdp(9, rtcp));
+  const controller = new AbortController();
+  const result = gatherRelayDescription(peer, {type:'offer'}, controller.signal);
+  await new Promise(setImmediate);
+  controller.abort(new Error('call cancelled'));
+  peer.candidate(makeSdp(50001, rtp));
+  await assert.rejects(result, /call cancelled/);
+});

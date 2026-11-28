@@ -28,6 +28,8 @@ void mqtt_sig_send_timeout(const char *target); //超时
 void mqtt_sig_trigger_offer(void); //触发Offer
 void mqtt_sig_answer_call(void); //接听
 void mqtt_sig_reject_call(void); //拒绝
+void mqtt_sig_reject_crossed_call(void);
+void mqtt_sig_cancel_negotiation(void); //取消旧协商，不发送信令
 void mqtt_sig_close_call(void); //挂断
 void mqtt_sig_restart(void); //重启
 

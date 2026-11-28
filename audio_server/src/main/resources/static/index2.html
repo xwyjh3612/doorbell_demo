@@ -3,111 +3,93 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>WebRTC 语音通话测试 (适配ESP32)</title>
-  <link rel="stylesheet" href="./index.css">
+  <title>语音对讲 · 网页控制台</title>
+  <meta name="theme-color" content="#0d151c">
+  <style>
+    :root{color-scheme:dark;--bg:#0d151c;--panel:#15212b;--line:#304250;--ink:#f0f6fa;--muted:#adbecb;--accent:#79e5c3;--blue:#bedcff;--warn:#ffcc8a;--error:#ffaca6}
+    *{box-sizing:border-box}body{margin:0;color:var(--ink);background:radial-gradient(ellipse at 18% 0%,#1b3940,transparent 60%),var(--bg);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+    .container{width:min(1080px,100% - 48px);margin:auto;padding:24px 0 54px}
+    .topbar,.section-head,.toolbar,.call-controls,.audio-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .topbar{justify-content:space-between;padding-bottom:38px}.brand{display:flex;align-items:center;gap:11px;font-weight:700}.brand-icon,.signal-icon{display:grid;place-items:center;color:var(--accent);background:#203d3d;border:1px solid #41645e;border-radius:12px;width:38px;height:38px}.brand-icon svg,.signal-icon svg{width:22px;height:22px}.kicker{margin:0 0 8px;color:var(--accent);font-size:12px;font-weight:750;letter-spacing:.15em}
+    h1,h2,p{margin:0}.intro{padding-bottom:24px}h1{font-size:clamp(30px,5vw,48px);line-height:1.1;letter-spacing:-.035em;margin:0 0 11px}.muted,.field-note{color:var(--muted)}.field-note{font-size:13px;margin-top:10px}
+    .layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;align-items:start}.side{display:grid;gap:16px;min-width:0}
+    .card{padding:22px;border:1px solid var(--line);border-radius:19px;background:var(--panel);min-width:0}.primary{background:linear-gradient(145deg,#1e3338,#16242e 66%);min-height:386px;display:flex;flex-direction:column;justify-content:space-between;gap:24px}.section-head{justify-content:space-between;margin-bottom:16px}.card-title{font-size:17px;font-weight:730}.primary .card-title{font-size:21px}.signal-icon{width:58px;height:58px;border-radius:18px;margin-bottom:15px}.signal-icon svg{width:30px;height:30px}
+    label{display:block;font-size:13px;color:var(--muted);margin-bottom:5px}.form-group+.form-group{margin-top:12px}input,select{width:100%;min-height:42px;border:1px solid #49606e;background:#101d25;color:var(--ink);border-radius:9px;font:inherit;padding:8px 11px}#targetDeviceId{font-variant-numeric:tabular-nums;font-size:18px;letter-spacing:.025em}.toolbar,.call-controls{margin-top:14px}.split-fields{display:grid;grid-template-columns:2fr 1fr;gap:10px;margin-bottom:10px}.split-fields .form-group{margin-top:0}
+    button{min-height:41px;border:1px solid #49606e;border-radius:9px;background:#233543;color:var(--ink);font:inherit;font-size:14px;font-weight:680;padding:8px 13px;cursor:pointer}button:hover:not(:disabled){filter:brightness(1.15)}button:disabled{opacity:.48;cursor:default}button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.btn-success{background:var(--accent);border-color:var(--accent);color:#102b25}.btn-danger{color:var(--error)}.btn-warning{color:var(--warn)}
+    .status{display:inline-flex;align-items:center;gap:7px;min-height:28px;padding:3px 10px;border:1px solid #465661;border-radius:999px;color:var(--muted);font-size:12px;font-weight:700;max-width:100%;overflow-wrap:anywhere}.status:before{content:"";height:7px;width:7px;flex:none;background:currentColor;border-radius:50%}.status-connected{color:var(--accent)}.status-connecting,.status-calling,.status-pending{color:var(--warn)}.status-error{color:var(--error)}
+    .audio-controls{color:var(--muted);font-size:12px;margin-top:14px}.audio-meter{height:6px;border-radius:9px;background:#334752;overflow:hidden;flex:1}.audio-meter-fill{width:0;height:100%;background:var(--accent)}
+    details{margin-top:16px}summary{cursor:pointer;font-weight:700}details[open]>summary{margin-bottom:17px}.side details{margin:0}.log-container{max-height:260px;overflow:auto;border-radius:10px;background:#0c151d;color:var(--blue);padding:12px;min-height:60px;font:12px/1.7 ui-monospace,monospace;overflow-wrap:anywhere}.log-time,.log-info{color:var(--muted)}.log-success{color:var(--accent)}.log-warn{color:var(--warn)}.log-error{color:var(--error)}
+    @media(max-width:740px){.container{width:calc(100% - 28px);padding-top:16px}.topbar{padding-bottom:25px}.layout{grid-template-columns:minmax(0,1fr)}.primary{min-height:auto}.card{padding:17px;border-radius:15px}.section-head{margin-bottom:12px}}
+  </style>
 </head>
 <body>
-<div class="container">
-  <h1>🎙️ WebRTC 语音通话测试 (适配ESP32)</h1>
-
-  <div class="grid">
-    <!-- WebSocket 连接配置 -->
-    <div class="card">
-      <div class="card-title">🔗 WebSocket 连接配置</div>
-      <div class="form-group">
-        <label>服务器地址</label>
-        <input type="text" id="wsHost" value="localhost" placeholder="服务器地址">
-      </div>
-      <div class="form-group">
-        <label>端口</label>
-        <input type="number" id="wsPort" value="8080" placeholder="端口号">
-      </div>
-      <div class="form-group">
-        <label>本端设备ID</label>
-        <input type="text" id="localDeviceId" value="web_client_001" placeholder="设备唯一标识">
-      </div>
+<main class="container">
+  <header class="topbar">
+    <div class="brand"><span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 12h3m3-5v10m4-13v16m4-12v8m3-4h1"/></svg></span>语音对讲</div>
+    <span id="connectionStatus" class="status status-disconnected" role="status">未连接</span>
+  </header>
+  <div class="intro">
+    <p class="kicker">VOICE INTERCOM</p>
+    <h1>网页控制台</h1>
+    <p class="muted">用浏览器呼叫设备，或在这里接听设备来电。</p>
+  </div>
+  <div class="layout">
+    <section class="card primary" aria-labelledby="callTitle">
       <div>
-        <span id="connectionStatus" class="status status-disconnected">未连接</span>
+        <div class="section-head"><h2 id="callTitle" class="card-title">设备通话</h2><span id="callStatus" class="status status-disconnected" role="status">空闲</span></div>
+        <span class="signal-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M6 11v1a6 6 0 0 0 12 0v-1m-6 7v3.5m-3 0h6"/></svg></span>
+        <label for="targetDeviceId">目标设备 ID</label>
+        <input type="text" id="targetDeviceId" value="esp32_001" placeholder="输入设备 ID" spellcheck="false" autocomplete="off">
+        <p class="field-note">打开页面会自动连接服务。首次通话请允许浏览器使用麦克风。</p>
       </div>
-      <div style="margin-top: 16px;">
-        <button class="btn btn-primary" id="btnConnect" onclick="connectWebSocket()">连接</button>
-        <button class="btn btn-danger" id="btnDisconnect" onclick="disconnectWebSocket()" disabled>断开</button>
+      <div class="call-controls">
+        <button class="btn btn-success" id="btnCall" onclick="startCall()" disabled>呼叫设备</button>
+        <button class="btn btn-primary" id="btnAnswer" onclick="answerRing()" disabled>接听</button>
+        <button class="btn btn-danger" id="btnHangup" onclick="hangupCall()" disabled>挂断</button>
+        <button class="btn btn-warning" id="btnReject" onclick="rejectRing()" disabled>拒接</button>
       </div>
-    </div>
-
-    <!-- 音频设备配置 -->
-    <div class="card">
-      <div class="card-title">🎧 音频设备配置</div>
-      <div class="form-group">
-        <label>麦克风</label>
-        <select id="audioInputSelect">
-          <option value="">请选择麦克风</option>
-        </select>
-      </div>
-      <div class="form-group">
-        <label>扬声器</label>
-        <select id="audioOutputSelect">
-          <option value="">请选择扬声器</option>
-        </select>
-      </div>
-      <div class="audio-controls">
-        <span>音量:</span>
-        <div class="audio-meter">
-          <div class="audio-meter-fill" id="audioMeterFill"></div>
+    </section>
+    <div class="side">
+      <section class="card" aria-labelledby="networkTitle">
+        <h2 id="networkTitle" class="card-title">服务连接</h2>
+        <div class="toolbar">
+          <button class="btn btn-success" id="btnConnect" onclick="connectWebSocket()">连接服务</button>
+          <button class="btn btn-danger" id="btnDisconnect" onclick="disconnectWebSocket()" disabled>断开</button>
         </div>
-      </div>
-      <div style="margin-top: 16px;">
-        <button class="btn btn-primary" onclick="refreshDevices()">刷新设备</button>
-        <button class="btn btn-success" onclick="testAudio()">测试音频</button>
-      </div>
+      </section>
+      <section class="card" aria-labelledby="audioTitle">
+        <div class="section-head"><h2 id="audioTitle" class="card-title">音频设备</h2></div>
+        <div class="form-group"><label for="audioInputSelect">麦克风</label><select id="audioInputSelect"><option value="">默认麦克风</option></select></div>
+        <div class="form-group"><label for="audioOutputSelect">扬声器</label><select id="audioOutputSelect"><option value="">默认扬声器</option></select></div>
+        <div class="audio-controls"><span>麦克风电平</span><div class="audio-meter" aria-hidden="true"><div class="audio-meter-fill" id="audioMeterFill"></div></div></div>
+        <div class="toolbar"><button onclick="refreshDevices(true)">刷新设备</button><button onclick="testAudio()">测试扬声器</button></div>
+      </section>
     </div>
   </div>
-
-  <!-- 通话控制 -->
-  <div class="card">
-    <div class="card-title">📞 通话控制</div>
-    <div class="form-group">
-      <label>目标设备ID (ESP32)</label>
-      <input type="text" id="targetDeviceId" value="esp32_001" placeholder="目标设备ID">
+  <details class="card">
+    <summary>高级设置</summary>
+    <div class="split-fields">
+      <div class="form-group"><label for="wsHost">服务器地址</label><input type="text" id="wsHost" value="localhost" spellcheck="false"></div>
+      <div class="form-group"><label for="wsPort">端口</label><input type="number" id="wsPort" value="8080" placeholder="默认"></div>
     </div>
-    <div class="call-controls">
-      <button class="btn btn-success" id="btnCall" onclick="startCall()" disabled>📞 发起通话</button>
-      <button class="btn btn-primary" id="btnAnswer" onclick="answerRing()" disabled>✅ 接听</button>
-      <button class="btn btn-danger" id="btnHangup" onclick="hangupCall()" disabled>❌ 挂断</button>
-      <button class="btn btn-warning" id="btnReject" onclick="rejectRing()" disabled>🚫 拒接</button>
-      <button class="btn btn-primary" id="btnRequestIce" onclick="requestIceServers()" disabled>🧊 获取ICE</button>
+    <div class="form-group"><label for="localDeviceId">网页端 ID</label><input type="text" id="localDeviceId" spellcheck="false"></div>
+    <div class="toolbar"><button id="btnRequestIce" onclick="requestIceServers()" disabled>检查 ICE 配置</button></div>
+  </details>
+  <details class="card">
+    <summary>固件维护</summary>
+    <div class="form-group"><label for="otaDeviceId">维护设备 ID</label><input type="text" id="otaDeviceId" placeholder="设备 ID" autocomplete="off"></div>
+    <div class="toolbar">
+      <button id="btnQueryVersion" onclick="queryVersion()">查询版本</button>
+      <button id="btnPushOta" onclick="pushOta()">推送升级</button>
+      <span id="otaStatus" class="status status-disconnected" role="status">空闲</span>
     </div>
-    <div style="margin-top: 16px;">
-      <span id="callStatus" class="status status-disconnected">空闲</span>
-    </div>
-  </div>
-
-  <!-- OTA 升级控制 -->
-  <div class="card">
-    <div class="card-title">🔄 OTA 升级控制</div>
-    <div class="form-group">
-      <label>目标设备ID (ESP32)</label>
-      <input type="text" id="otaDeviceId" placeholder="设备ID">
-    </div>
-    <div class="call-controls">
-      <button class="btn btn-primary" id="btnQueryVersion" onclick="queryVersion()">🔍 查询版本</button>
-      <button class="btn btn-success" id="btnPushOta" onclick="pushOta()">📤 推送升级</button>
-    </div>
-    <div style="margin-top: 16px;">
-      <span id="otaStatus" class="status status-disconnected">空闲</span>
-    </div>
-  </div>
-
-  <!-- 信令日志 -->
-  <div class="card">
-    <div class="card-title">📋 信令日志</div>
-    <div class="log-container" id="logContainer"></div>
-    <div style="margin-top: 16px;">
-      <button class="btn btn-primary" onclick="clearLogs()">清空日志</button>
-      <button class="btn btn-primary" onclick="exportLogs()">导出日志</button>
-    </div>
-  </div>
-</div>
+  </details>
+  <details class="card">
+    <summary>信令日志</summary>
+    <div class="log-container" id="logContainer" tabindex="0"></div>
+    <div class="toolbar"><button onclick="clearLogs()">清空日志</button><button onclick="exportLogs()">导出日志</button></div>
+  </details>
+</main>
 
 <script>
   // ==================== 全局变量 ====================
@@ -122,35 +104,48 @@
   let analyser = null;
   let dataArray = null;
   let animationId = null;
+  let iceServers = null;
+  let iceRequest = null;
+  let remoteCandidates = [];
+  let activePeer = null;
+  let activeCallId = null;
+  let connectTimer = null;
+  let callOperation = null;
+  const defaultWebId = 'web_' + Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, '0')).join('');
+  const demoDevice = location.hostname === 'voice.2811.top' ? '189833342344184' : null;
+  let registered = false;
 
   // ==================== WebSocket 连接 ====================
   function connectWebSocket() {
-    const host = document.getElementById('wsHost').value;
-    const port = document.getElementById('wsPort').value;
-    const endpoint = new URL('signaling', window.location.href);
-    endpoint.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    endpoint.hostname = host;
-    endpoint.port = port;
-    const wsUrl = endpoint.href;
-
-    updateConnectionStatus('connecting');
-    log('info', `正在连接 WebSocket: ${wsUrl}`);
-
-    ws = new WebSocket(wsUrl);
+    if (ws) return;
+    try {
+      const endpoint = new URL('signaling', window.location.href);
+      endpoint.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      endpoint.hostname = document.getElementById('wsHost').value;
+      endpoint.port = document.getElementById('wsPort').value;
+      ws = new WebSocket(endpoint);
+      updateConnectionStatus('connecting');
+      log('info', `正在连接 WebSocket: ${endpoint.href}`);
+    } catch (error) {
+      log('error', '无法连接服务：' + error.message);
+      updateConnectionStatus('disconnected');
+      return;
+    }
 
     ws.onopen = () => {
-      updateConnectionStatus('connected');
       log('success', 'WebSocket 连接成功');
 
       // 注册设备
       const deviceId = document.getElementById('localDeviceId').value;
+      const target = document.getElementById('targetDeviceId').value.trim();
+      const profile = target === demoDevice ? {version: 3, data: {install: defaultWebId, name: '电脑网页'}} : {};
       sendSignaling({
         type: 'register',
         from: deviceId,
+        target,
+        ...profile,
         timestamp: Math.floor(Date.now() / 1000)
       });
-
-      enableCallControls(true);
     };
 
     ws.onmessage = (event) => {
@@ -163,10 +158,14 @@
     };
 
     ws.onclose = () => {
+      ws = null;
+      registered = false;
+      iceRequest?.finish(null, '服务连接已断开');
+      iceServers = null;
       updateConnectionStatus('disconnected');
       log('warn', 'WebSocket 连接已关闭');
       enableCallControls(false);
-      resetCallState();
+      closeCall();
     };
 
     ws.onerror = (error) => {
@@ -175,10 +174,7 @@
   }
 
   function disconnectWebSocket() {
-    if (ws) {
-      ws.close();
-      ws = null;
-    }
+    ws?.close();
   }
 
   // ==================== 核心：适配ESP32信令格式 ====================
@@ -192,14 +188,18 @@
         target: message.target || document.getElementById('targetDeviceId').value,
         valid: true // ESP32要求的valid字段
       };
+      if (activeCallId && ['offer', 'answer', 'candidate', 'reject', 'bye'].includes(message.type)) {
+        esp32Msg.callId = activeCallId;
+      }
 
       // 根据消息类型添加对应字段
       if (message.sdp) esp32Msg.data = message.sdp; // ESP32使用data字段传输SDP
       if (message.candidate) esp32Msg.candidate = message.candidate;
       if (message.data) esp32Msg.data = message.data;
+      if (message.version) esp32Msg.version = message.version;
 
       ws.send(JSON.stringify(esp32Msg));
-      log('signal', `发送信令 [${esp32Msg.type}]: ${JSON.stringify(esp32Msg)}`);
+      log('signal', `发送信令 [${esp32Msg.type}]${esp32Msg.target ? ' · ' + esp32Msg.target : ''}`);
     } else {
       log('error', 'WebSocket 未连接，无法发送信令');
     }
@@ -207,7 +207,7 @@
 
   // ==================== 信令处理 (适配ESP32逻辑) ====================
   function handleSignalingMessage(message) {
-    log('signal', `收到信令 [${message.type}]: ${JSON.stringify(message)}`);
+    log('signal', `收到信令 [${message.type}]${message.from ? ' · ' + message.from : ''}`);
 
     switch (message.type) {
       case 'connected':
@@ -215,6 +215,9 @@
         break;
 
       case 'register_response':
+        registered = true;
+        updateConnectionStatus('connected');
+        enableCallControls(true);
         log('success', '设备注册成功: ' + (message.data || '无数据'));
         break;
 
@@ -258,6 +261,7 @@
 
       case 'error':
         log('error', '服务器错误: ' + (message.data || '无错误信息'));
+        if (!registered) disconnectWebSocket();
         break;
 
       case 'version_report':
@@ -333,8 +337,10 @@
 
   // ==================== ESP32振铃处理 (仅回复customized信令) ====================
   function handleRing(message) {
+    if (!['idle', 'ringing'].includes(currentCallState)) return;
     // 处理来自ESP32的振铃请求（仅振铃，无offer）
     pendingCallerId = message.from; // 保存来电方ID
+    activeCallId = message.callId || activeCallId;
     log('info', `收到来自 ${message.from} 的振铃请求（无offer）`);
 
     updateCallStatus('ringing', '收到来电 from ' + message.from);
@@ -358,10 +364,12 @@
 
     // 直接建立通话并发送 answer
     log('success', `开始建立通话，回复 answer 给 ${incomingOffer.from}`);
+    activePeer = incomingOffer.from;
     updateCallStatus('calling', '正在接听...');
 
     // 建立通话（会自动发送 answer）
-    processOfferAutomatically();
+    callOperation = new AbortController();
+    processOfferAutomatically(incomingOffer, callOperation.signal);
 
     // 禁用接听/拒接，保留挂断按钮
     document.getElementById('btnAnswer').disabled = true;
@@ -389,13 +397,12 @@
       timestamp: Math.floor(Date.now() / 1000)
     });
 
-    // 重置状态
-    incomingOffer = null;
-    resetCallState();
+    closeCall();
   }
 
   // ==================== Offer处理 (关键修复：适配ESP32的data字段存储SDP) ====================
   function handleIncomingOffer(message) {
+    if (!['idle', 'ringing'].includes(currentCallState)) return;
     // 验证offer是否来自之前振铃的设备
     if (pendingCallerId && message.from !== pendingCallerId) {
       log('warn', `收到未知设备 ${message.from} 的offer，忽略`);
@@ -410,6 +417,7 @@
       sdp: message.data, // 读取data字段作为SDP内容
       target: message.target
     };
+    activeCallId = message.callId || activeCallId;
 
     // 启用页面上的接听/拒接按钮
     updateCallStatus('ringing', '收到来电 from ' + message.from);
@@ -423,29 +431,26 @@
 
   // 自动处理offer并建立WebRTC连接（添加详细错误处理）
   // ==================== 自动处理offer并建立WebRTC连接（修复SDP内嵌candidate） ====================
-  async function processOfferAutomatically() {
-    if (!incomingOffer) {
-      log('error', '无待处理的offer');
-      return;
-    }
-
+  async function processOfferAutomatically(offer, signal) {
     try {
       log('info', '开始初始化本地音频流');
       // 1. 初始化本地音频流
-      await initLocalStream();
+      await initLocalStream(signal);
 
       log('info', '开始创建PeerConnection');
       // 2. 创建PeerConnection
-      await createPeerConnection();
+      const peer = await createPeerConnection(signal);
 
       // 3. 设置远程SDP（关键：先设置SDP，再解析内嵌的candidate）
       log('info', '开始设置远程SDP');
       const remoteDesc = new RTCSessionDescription({
         type: 'offer',
-        sdp: incomingOffer.sdp
+        sdp: browserRemoteSdp(offer.sdp)
       });
 
-      await pc.setRemoteDescription(remoteDesc);
+      await peer.setRemoteDescription(remoteDesc);
+      signal.throwIfAborted();
+      await flushRemoteCandidates();
       log('success', '远程SDP设置成功');
 
       // 关键修复：解析SDP中内嵌的ICE候选并添加到PeerConnection
@@ -468,40 +473,32 @@
 
       // 4. 创建并发送answer
       log('info', '开始创建answer SDP');
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
+      const answer = await peer.createAnswer();
+      const description = await gatherRelayDescription(peer, answer, signal);
+      signal.throwIfAborted();
       log('success', '本地answer SDP创建成功');
 
       // 发送answer信令给ESP32（关键：使用data字段传输SDP）
       sendSignaling({
         type: 'answer',
-        target: incomingOffer.from,
+        target: offer.from,
         from: document.getElementById('localDeviceId').value,
         timestamp: Math.floor(Date.now() / 1000),
-        sdp: answer.sdp // sendSignaling会自动转换为data字段
+        sdp: description
       });
 
       log('success', '已发送answer信令给ESP32，通话建立中');
-      updateCallStatus('connected', '通话中');
+      waitForCallConnection(peer);
 
       // 清空临时变量
       pendingCallerId = null;
       incomingOffer = null;
 
     } catch (error) {
+      if (signal.aborted) return;
       log('error', '处理offer失败: ' + error.message);
-      console.error('Offer处理详细错误:', error);
-      // 发送错误信令给ESP32
-      sendSignaling({
-        type: 'customized',
-        target: incomingOffer?.from || pendingCallerId,
-        data: `PROCESS_OFFER_ERROR: ${error.message}`,
-        timestamp: Math.floor(Date.now() / 1000),
-        from: document.getElementById('localDeviceId').value
-      });
-      pendingCallerId = null;
-      incomingOffer = null;
-      resetCallState();
+      sendSignaling({type: 'reject', target: offer.from});
+      closeCall('接听失败：' + error.message);
     }
   }
 
@@ -541,16 +538,17 @@
   }
 
   // ==================== 创建PeerConnection（优化ICE处理） ====================
-  async function createPeerConnection() {
+  async function createPeerConnection(signal) {
     try {
       const configuration = {
-        iceServers: [
-          { urls: 'turn:turn.vcall.75prc.cn:3478', username: "youkongcall", credential: "HJbnf23oNF23BgdlNM" }
-        ],
+        iceServers: browserIceServers(await getIceServers()),
+        iceTransportPolicy: 'relay',
       };
 
-      log('info', '创建PeerConnection，配置: ' + JSON.stringify(configuration));
+      signal.throwIfAborted();
+      log('info', '使用服务提供的 TURN 中继建立语音连接');
       pc = new RTCPeerConnection(configuration);
+      const peer = pc;
 
       // 添加本地流
       if (localStream) {
@@ -562,6 +560,7 @@
 
       // 监听远程流
       pc.ontrack = (event) => {
+        if (pc !== peer) return;
         log('info', '收到远程音频流');
         remoteStream = event.streams[0];
         const audioElement = new Audio();
@@ -570,26 +569,9 @@
         log('success', '远程音频流播放成功');
       };
 
-      // 监听ICE候选（主要用于本地候选，ESP32的候选已从SDP解析）
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          const targetId = pendingCallerId || document.getElementById('targetDeviceId').value;
-          // 发送本地ICE候选给ESP32
-          sendSignaling({
-            type: 'candidate',
-            target: targetId,
-            from: document.getElementById('localDeviceId').value,
-            timestamp: Math.floor(Date.now() / 1000),
-            candidate: event.candidate.candidate
-          });
-          log('info', '发送本地ICE候选: ' + event.candidate.candidate.substring(0, 50) + '...');
-        } else {
-          log('info', '本地ICE候选收集完成');
-        }
-      };
-
       // 监听ICE连接状态
       pc.oniceconnectionstatechange = () => {
+        if (pc !== peer) return;
         log('info', 'ICE连接状态: ' + pc.iceConnectionState);
         // ICE连接成功的状态
         if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
@@ -604,36 +586,46 @@
 
       // 监听连接状态变化
       pc.onconnectionstatechange = () => {
-        log('info', 'PeerConnection状态: ' + pc.connectionState);
-        if (pc.connectionState === 'connected') {
+        if (pc !== peer) return;
+        log('info', 'PeerConnection状态: ' + peer.connectionState);
+        if (peer.connectionState === 'connected') {
+          clearTimeout(connectTimer);
           updateCallStatus('connected', '通话中');
-        } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          log('warn', 'PeerConnection断开: ' + pc.connectionState);
-          closeCall();
+        } else if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
+          if (activePeer) sendSignaling({type:'bye', target:activePeer});
+          closeCall('语音连接失败');
         }
       };
 
       log('success', 'PeerConnection创建成功');
+      return peer;
     } catch (error) {
-      log('error', '创建PeerConnection失败: ' + error.message);
+      if (!signal.aborted) log('error', '创建PeerConnection失败: ' + error.message);
       throw error;
     }
   }
 
   // ==================== WebRTC 主动发起通话 ====================
   async function startCall() {
-    const targetId = document.getElementById('targetDeviceId').value;
+    if (currentCallState !== 'idle') return;
+    const targetId = document.getElementById('targetDeviceId').value.trim();
     if (!targetId) {
       alert('请输入目标设备ID');
       return;
     }
 
+    document.getElementById('btnCall').disabled = true;
+    updateCallStatus('calling', '正在准备呼叫…');
+    activePeer = targetId;
+    activeCallId = crypto.randomUUID();
+    callOperation = new AbortController();
+    const signal = callOperation.signal;
     try {
-      await initLocalStream();
-      await createPeerConnection();
-
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
+      await initLocalStream(signal);
+      const peer = await createPeerConnection(signal);
+      const offer = await peer.createOffer();
+      const description = await gatherRelayDescription(peer, offer, signal);
+      signal.throwIfAborted();
 
       // 发送ESP32格式的offer信令（使用data字段传输SDP）
       sendSignaling({
@@ -641,7 +633,7 @@
         target: targetId,
         from: document.getElementById('localDeviceId').value,
         timestamp: Math.floor(Date.now() / 1000),
-        sdp: offer.sdp // sendSignaling会自动转换为data字段
+        sdp: description
       });
 
       updateCallStatus('calling', '呼叫中...');
@@ -649,13 +641,15 @@
       document.getElementById('btnCall').disabled = true;
 
     } catch (error) {
+      if (signal.aborted) return;
       log('error', '发起通话失败: ' + error.message);
+      closeCall('呼叫失败：' + error.message);
     }
   }
 
   // 挂断通话
   function hangupCall() {
-    const targetId = pendingCallerId || document.getElementById('targetDeviceId').value;
+    const targetId = activePeer || pendingCallerId || document.getElementById('targetDeviceId').value;
 
     // 发送ESP32格式的bye信令
     sendSignaling({
@@ -669,7 +663,13 @@
   }
 
   // 关闭通话清理资源
-  function closeCall() {
+  function closeCall(message) {
+    callOperation?.abort();
+    callOperation = null;
+    clearTimeout(connectTimer);
+    remoteCandidates = [];
+    activePeer = null;
+    activeCallId = null;
     if (pc) {
       pc.close();
       pc = null;
@@ -692,11 +692,12 @@
     incomingOffer = null;
 
     resetCallState();
+    if (message) updateCallStatus('idle', message);
     log('info', '通话已结束');
   }
 
   // ==================== WebRTC 基础功能 (添加错误处理) ====================
-  async function initLocalStream() {
+  async function initLocalStream(signal) {
     try {
       // 请求音频权限
       const constraints = {
@@ -709,14 +710,20 @@
       };
 
       log('info', '请求本地音频流权限');
-      localStream = await navigator.mediaDevices.getUserMedia(constraints);
+      signal.throwIfAborted();
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (signal.aborted) {
+        stream.getTracks().forEach(track => track.stop());
+        signal.throwIfAborted();
+      }
+      localStream = stream;
 
       // 初始化音频分析
       initAudioMeter();
 
       log('success', '本地音频流获取成功');
     } catch (error) {
-      log('error', '获取本地音频流失败: ' + error.message);
+      if (!signal.aborted) log('error', '获取本地音频流失败: ' + error.message);
       throw error;
     }
   }
@@ -749,56 +756,93 @@
     animationId = requestAnimationFrame(updateAudioMeter);
   }
 
+  function matchesCall(message) {
+    if (currentCallState === 'idle') return false;
+    const peer = activePeer || pendingCallerId || incomingOffer?.from;
+    return (!message.callId || message.callId === activeCallId) &&
+      (!peer || !message.from || message.from === peer);
+  }
+
   async function handleAnswer(message) {
+    const peer = pc;
+    if (!matchesCall(message) || !peer || peer.signalingState !== 'have-local-offer') return;
     try {
-      if (!pc) {
-        log('error', 'PeerConnection未初始化，无法处理answer');
-        return;
-      }
       // ESP32的answer SDP也在data字段中
       const sdp = message.data || message.sdp;
-      await pc.setRemoteDescription(new RTCSessionDescription({
+      await peer.setRemoteDescription(new RTCSessionDescription({
         type: 'answer',
-        sdp: sdp
+        sdp: browserRemoteSdp(sdp)
       }));
-      updateCallStatus('connected', '通话中');
+      if (pc !== peer) return;
+      await flushRemoteCandidates();
+      if (pc !== peer) return;
+      waitForCallConnection(peer);
       document.getElementById('btnHangup').disabled = false;
       log('success', '处理answer信令成功');
     } catch (error) {
-      log('error', '处理 answer 失败: ' + error.message);
+      if (pc === peer) log('error', '处理 answer 失败: ' + error.message);
     }
   }
 
   async function handleCandidate(message) {
     try {
-      if (pc && message.candidate) {
-        await pc.addIceCandidate(new RTCIceCandidate({
-          candidate: message.candidate
-        }));
-        log('info', '添加 ICE 候选成功: ' + message.candidate.substring(0, 50) + '...');
-      }
+      if (!message.candidate || !matchesCall(message)) return;
+      const candidate = message.candidate.replace(/^a=/, '');
+      if (remoteCandidates.length < 32) remoteCandidates.push(candidate);
+      await flushRemoteCandidates();
     } catch (error) {
       log('error', '添加 ICE 候选失败: ' + error.message);
     }
   }
 
   function handleBye(message) {
+    if (!matchesCall(message)) return;
     log('info', '收到对方挂断信令');
     closeCall();
   }
 
   function handleReject(message) {
+    if (!matchesCall(message)) return;
     log('warn', '收到对方拒接信令');
-    closeCall();
+    const reason = {busy:'设备占线，请稍后再试', offline:'设备未在线', answered_elsewhere:'来电已在其他设备接听', crossed:'双方同时呼叫，请重拨'}[message.data];
+    closeCall(reason || '对方拒接');
   }
 
   function handleTimeout(message) {
+    if (!matchesCall(message)) return;
     log('warn', '呼叫超时');
     closeCall();
   }
 
   function handleIceResponse(message) {
-    log('success', '收到 ICE 服务器配置: ' + JSON.stringify(message.iceServers || message.data));
+    const servers = Array.isArray(message.iceServers) ? message.iceServers.filter(server =>
+      (Array.isArray(server.urls) ? server.urls : [server.urls]).some(url => /^turns?:/i.test(url))) : [];
+    if (servers.length) {
+      iceServers = servers;
+      log('success', '已取得 TURN 中继配置');
+    }
+    iceRequest?.finish(servers.length ? servers : null, '服务未提供 TURN 中继');
+  }
+
+  function browserIceServers(servers) {
+    const turn = browserCompatTurn(servers);
+    // The dedicated listener assembles fragmented DTLS ClientHello records for
+    // the older device runtime. Keep the original signaling-issued credentials.
+    return turn ? [{...turn, urls: 'turn:voice.2811.top:3478?transport=udp'}] : servers;
+  }
+
+  function browserCompatTurn(servers) {
+    if (location.hostname !== 'voice.2811.top' || !/(?:Chrome|Chromium|Edg|Firefox)\//.test(navigator.userAgent)) return;
+    return servers?.find(server => [server.urls].flat().some(url =>
+      /^turn:turn\.vcall\.75prc\.cn:3478(?:\?transport=udp)?$/i.test(url)));
+  }
+
+  function browserRemoteSdp(sdp) {
+    sdp = voiceOnlyRemoteSdp(sdp);
+    if (!browserCompatTurn(iceServers) || !/^a=candidate:.*\btyp relay\b/m.test(sdp)) return sdp;
+    // Use the device relay already present in SDP. Parallel checks against its
+    // cellular NAT address cannot improve this path and can overlap on the modem.
+    return sdp.replace(/^a=candidate:(?![^\r\n]*\btyp relay\b)[^\r\n]*\r?\n/gm, '');
   }
 
   function handleCustomized(message) {
@@ -809,19 +853,115 @@
     }
   }
 
+  function getIceServers() {
+    if (iceServers) return Promise.resolve(iceServers);
+    if (iceRequest) return iceRequest.promise;
+    if (ws?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('请先连接服务'));
+    const request = {};
+    request.promise = new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => request.finish(null, '获取 TURN 中继超时'), 5500);
+      request.finish = (servers, error) => {
+        clearTimeout(timeout);
+        if (iceRequest === request) iceRequest = null;
+        if (servers) resolve(servers);
+        else reject(new Error(error));
+      };
+    });
+    iceRequest = request;
+    sendSignaling({type: 'ice_request'});
+    return request.promise;
+  }
+
   function requestIceServers() {
-    // 发送ESP32格式的ice_request信令
-    sendSignaling({
-      type: 'ice_request',
-      timestamp: Math.floor(Date.now() / 1000)
+    iceServers = null;
+    getIceServers().catch(error => log('error', error.message));
+  }
+
+  function audioRelayDescription(sdp) {
+    if (!sdp) return null;
+    const nextLine = sdp.includes('\r\n') ? '\r\n' : '\n';
+    let audio = false;
+    let hasRtpRelay = false;
+    const lines = sdp.split(nextLine).filter(line => {
+      if (line.startsWith('m=')) audio = /^m=audio\s+[1-9]\d*\s/.test(line);
+      if (!audio || !line.startsWith('a=candidate:')) return true;
+      // Firefox can gather the component 2 (RTCP) relay first. Audio and
+      // RTCP are multiplexed on component 1 in this voice-only session.
+      const candidate = /^a=candidate:\S+\s+(\d+)\s+(\S+)\s+\d+\s+\S+\s+[1-9]\d*\s+typ\s+(\S+)/i.exec(line);
+      if (!candidate || candidate[1] !== '1') return false;
+      if (candidate[2].toLowerCase() === 'udp' && candidate[3].toLowerCase() === 'relay') hasRtpRelay = true;
+      return true;
+    });
+    return hasRtpRelay ? lines.join(nextLine) : null;
+  }
+
+  function voiceOnlyRemoteSdp(sdp) {
+    // A voice-only device reply can advertise a leftover BUNDLE ID. Edge
+    // rejects it because that ID has no corresponding media section.
+    const separator = sdp.includes('\r\n') ? '\r\n' : '\n';
+    const lines = sdp.split(separator);
+    const media = lines.filter(line => line.startsWith('m='));
+    const mids = lines.filter(line => line.startsWith('a=mid:'));
+    if (media.length !== 1 || !media[0].startsWith('m=audio ') || mids.length !== 1) return sdp;
+    const mid = mids[0].slice(6);
+    return lines.map(line => line.startsWith('a=group:BUNDLE ') && line.slice(15).trim().split(/\s+/).includes(mid)
+      ? 'a=group:BUNDLE ' + mid : line).join(separator);
+  }
+
+  async function gatherRelayDescription(peer, description, signal) {
+    signal.throwIfAborted();
+    await peer.setLocalDescription(description);
+    signal.throwIfAborted();
+    return await new Promise((resolve, reject) => {
+      const check = () => {
+        const sdp = audioRelayDescription(peer.localDescription?.sdp);
+        if (pc === peer && sdp) finish(sdp);
+        else if (peer.iceGatheringState === 'complete') finish();
+      };
+      const abort = () => finish();
+      const finish = sdp => {
+        clearTimeout(timer);
+        peer.removeEventListener('icecandidate', check);
+        peer.removeEventListener('icegatheringstatechange', check);
+        signal.removeEventListener('abort', abort);
+        if (signal.aborted) reject(signal.reason);
+        else if (sdp) resolve(sdp);
+        else reject(new Error('没有取得可用的中继地址'));
+      };
+      const timer = setTimeout(() => finish(), 8000);
+      signal.addEventListener('abort', abort, {once: true});
+      peer.addEventListener('icecandidate', check);
+      peer.addEventListener('icegatheringstatechange', check);
+      check();
     });
   }
 
+  async function flushRemoteCandidates() {
+    const peer = pc;
+    if (!peer?.remoteDescription) return;
+    for (const candidate of remoteCandidates.splice(0)) {
+      try { await peer.addIceCandidate({candidate, sdpMLineIndex: 0}); }
+      catch (error) { log('warn', '远端候选不可用：' + error.message); }
+    }
+  }
+
+  function waitForCallConnection(peer) {
+    if (pc !== peer || peer.connectionState === 'connected') return;
+    updateCallStatus('calling', '已接听，正在建立语音…');
+    clearTimeout(connectTimer);
+    connectTimer = setTimeout(() => {
+      if (pc === peer && peer.connectionState !== 'connected') {
+        if (activePeer) sendSignaling({type:'bye', target:activePeer});
+        closeCall('语音连接超时');
+      }
+    }, 15000);
+  }
+
   // ==================== 音频设备管理 ====================
-  async function refreshDevices() {
+  async function refreshDevices(requestPermission = false) {
+    let probe;
     try {
-      // 先请求权限再枚举设备
-      await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (requestPermission) probe = await navigator.mediaDevices.getUserMedia({ audio: true });
       const devices = await navigator.mediaDevices.enumerateDevices();
 
       const audioInputs = devices.filter(d => d.kind === 'audioinput');
@@ -830,8 +970,8 @@
       const inputSelect = document.getElementById('audioInputSelect');
       const outputSelect = document.getElementById('audioOutputSelect');
 
-      inputSelect.innerHTML = '<option value="">请选择麦克风</option>';
-      outputSelect.innerHTML = '<option value="">请选择扬声器</option>';
+      inputSelect.replaceChildren(new Option('默认麦克风', ''));
+      outputSelect.replaceChildren(new Option('默认扬声器', ''));
 
       audioInputs.forEach((device, index) => {
         const option = document.createElement('option');
@@ -850,6 +990,8 @@
       log('success', `刷新设备完成: ${audioInputs.length} 个麦克风, ${audioOutputs.length} 个扬声器`);
     } catch (error) {
       log('error', '刷新设备失败: ' + error.message);
+    } finally {
+      if (probe) probe.getTracks().forEach(track => track.stop());
     }
   }
 
@@ -923,6 +1065,7 @@
         statusEl.textContent = '连接中...';
         statusEl.className = 'status status-connecting';
         btnConnect.disabled = true;
+        btnDisconnect.disabled = false;
         break;
       case 'disconnected':
         statusEl.textContent = '未连接';
@@ -960,7 +1103,7 @@
 
   function resetCallState() {
     updateCallStatus('idle', '空闲');
-    document.getElementById('btnCall').disabled = !(ws && ws.readyState === WebSocket.OPEN);
+    document.getElementById('btnCall').disabled = !registered;
     document.getElementById('btnAnswer').disabled = true;
     document.getElementById('btnReject').disabled = true;
     document.getElementById('btnHangup').disabled = true;
@@ -973,7 +1116,13 @@
     const time = new Date().toLocaleTimeString();
     const entry = document.createElement('div');
     entry.className = 'log-entry';
-    entry.innerHTML = `<span class="log-time">[${time}]</span> <span class="log-${level}">${message}</span>`;
+    const stamp = document.createElement('span');
+    stamp.className = 'log-time';
+    stamp.textContent = `[${time}] `;
+    const body = document.createElement('span');
+    body.className = `log-${level}`;
+    body.textContent = message;
+    entry.append(stamp, body);
     container.appendChild(entry);
     container.scrollTop = container.scrollHeight;
     // 同时输出到控制台便于调试
@@ -998,28 +1147,32 @@
 
   // ==================== 本地存储 ====================
   function saveToLocalStorage() {
+    const localId = document.getElementById('localDeviceId').value;
     const config = {
       wsHost: document.getElementById('wsHost').value,
       wsPort: document.getElementById('wsPort').value,
-      localDeviceId: document.getElementById('localDeviceId').value,
+      localDeviceId: localId === defaultWebId ? '' : localId,
       targetDeviceId: document.getElementById('targetDeviceId').value
     };
     localStorage.setItem('webrtcConfig', JSON.stringify(config));
   }
 
-  function loadFromLocalStorage() {
-    const saved = localStorage.getItem('webrtcConfig');
-    if (saved) {
-      try {
-        const config = JSON.parse(saved);
+  function loadFromLocalStorage(useSiteServer) {
+    try {
+      const saved = localStorage.getItem('webrtcConfig');
+      if (!saved) return;
+      const config = JSON.parse(saved);
+      if (!useSiteServer) {
         if (config.wsHost) document.getElementById('wsHost').value = config.wsHost;
         if (config.wsPort) document.getElementById('wsPort').value = config.wsPort;
-        if (config.localDeviceId) document.getElementById('localDeviceId').value = config.localDeviceId;
-        if (config.targetDeviceId) document.getElementById('targetDeviceId').value = config.targetDeviceId;
-        log('info', '已加载保存的配置');
-      } catch (e) {
-        log('error', '加载配置失败: ' + e);
       }
+      if (config.localDeviceId && config.localDeviceId !== 'web_client_001') {
+        document.getElementById('localDeviceId').value = config.localDeviceId;
+      }
+      if (config.targetDeviceId) document.getElementById('targetDeviceId').value = config.targetDeviceId;
+      log('info', '已加载保存的配置');
+    } catch (e) {
+      log('error', '加载配置失败: ' + e);
     }
   }
 
@@ -1035,15 +1188,16 @@
   }
 
   // ==================== 初始化 ====================
-  window.onload = () => {
+  document.addEventListener('DOMContentLoaded', () => {
+    const target = new URLSearchParams(window.location.search).get('device')?.trim();
     document.getElementById('wsHost').value = window.location.hostname;
     document.getElementById('wsPort').value = window.location.port;
-    loadFromLocalStorage();
-    const target = new URLSearchParams(window.location.search).get('device');
+    document.getElementById('localDeviceId').value = target === demoDevice ? defaultWebId : 'web_client_001';
+    loadFromLocalStorage(Boolean(target));
     if (target) document.getElementById('targetDeviceId').value = target;
     setupAutoSave();
     refreshDevices();
-    log('info', '页面加载完成，等待连接...');
+    connectWebSocket();
 
     // 自动处理浏览器音频上下文暂停问题
     document.addEventListener('click', () => {
@@ -1051,7 +1205,7 @@
         audioContext.resume();
       }
     }, { once: true });
-  };
+  });
 
   // 页面关闭时清理资源
   window.onbeforeunload = () => {

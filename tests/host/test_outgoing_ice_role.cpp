@@ -29,6 +29,9 @@ struct mqtt_sig_t {
     } cfg;
 };
 esp_peer_signaling_handle_t g_mqtt_sig_handle;
+enum class SdpDirection { Disabled, Offer, Answer };
+static SdpDirection direction;
+static void set_sdp_direction(mqtt_sig_t *, SdpDirection next) { direction = next; }
 #include "outgoing_ring_under_test.inc"
 
 struct PeerStub {
@@ -58,6 +61,7 @@ int main() {
     // A prior answered call left the peer in controlled/callee mode.
     mqtt_sig_send_ring(nullptr);
     assert(signal.is_initiator && peer.cachedControlling);
+    assert(direction == SdpDirection::Offer);
     assert((peer.events == std::vector<int>{1, 2}));
     // Repeat after another answered call; no reboot or global reset required.
     peer.cachedControlling = false; peer.events.clear(); signal.is_initiator = false;

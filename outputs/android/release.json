@@ -1,12 +1,12 @@
 {
-  "size": 44391613,
-  "sha256": "7b598b5a56ec35c2bf488add343d72dcd92062edcab423e983573fccd3887847",
-  "version": "0.2-demo",
-  "version_code": 2,
+  "size": 44451831,
+  "sha256": "bd08675768d084f9cddda16503c7ea8afb1a4d533dedaf6ba799b2b3f159dab7",
+  "version": "0.11-demo",
+  "version_code": 11,
   "application_id": "com.youkong.voiceintercom",
   "min_android": 24,
   "download_url": "https://voice.2811.top/apks/voice-intercom-demo.apk",
   "signed_for": "demo/debug",
-  "verified_on": "2026-11-19",
+  "verified_on": "2026-11-28",
   "public_apk_verified": true
 }

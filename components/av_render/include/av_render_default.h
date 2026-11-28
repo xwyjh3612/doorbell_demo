@@ -47,6 +47,9 @@ typedef struct {
     audio_render_ref_cb    cb;           /*!< Reference output callback */
     bool                   fixed_clock;  /*!< Fixed clock mode */
     void                  *ctx;          /*!< User context */
+    void (*before_open)(void *ctx);      /*!< Optional handoff before opening the codec */
+    void (*prepare_pcm)(av_render_audio_frame_t *frame, const av_render_audio_frame_info_t *info,
+                       void *ctx);       /*!< Optional processing immediately before output */
 } i2s_render_cfg_t;
 
 /**

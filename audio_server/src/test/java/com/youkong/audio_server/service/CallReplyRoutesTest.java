@@ -56,8 +56,23 @@ public class CallReplyRoutesTest implements CallReplyRoutes.Delivery {
         for(boolean upFirst:new boolean[]{true,false}){
             String dev=upFirst?"d1":"d2";signal(upFirst,dev,"desk","offer",upFirst?null:"id");
             signal(!upFirst,dev,"desk","offer",upFirst?"id":null);
-            assertEquals("reject",last(devices).getType());assertEquals("busy",last(phones).getData());assertEquals("id",last(phones).getCallId());
+            assertEquals("reject",last(devices).getType());assertEquals("crossed",last(phones).getData());assertEquals("id",last(phones).getCallId());
         }
+    }
+    @Test public void deviceDialCrossesWithIndependentBrowserAccountAndCanRedial(){
+        signal(false,"demo","web_tab","offer","first");
+        signal(true,"demo","desk","offer",null);
+        assertEquals("crossed",last(phones).getData());
+        assertEquals("first",last(phones).getCallId());
+        assertEquals("crossed",last(devices).getData());
+        int sent=devices.size();
+        signal(false,"demo","web_tab","answer","first");
+        assertEquals(sent,devices.size());
+        now.addAndGet(2001);
+        signal(false,"demo","web_tab","offer","retry");
+        signal(true,"demo","desk","answer",null);
+        assertEquals("answer",last(phones).getType());
+        assertEquals("retry",last(phones).getCallId());
     }
     @Test public void disconnectTimeoutAndOfflineNeverLoseAlert(){
         online=false;signal(true,"lost","c","offer",null);assertEquals("offline",last(devices).getData());assertEquals(1,alerts.size());
@@ -80,6 +95,22 @@ public class CallReplyRoutesTest implements CallReplyRoutes.Delivery {
         signal(false,"d","desk","offer","new");signal(true,"d","desk","answer",null);int count=phones.size();
         routes.route(true,"d","desk",CallReplyRoutes.notice("bye","d","desk",null,null,1000),this);
         assertEquals(count,phones.size());signal(true,"d","desk","candidate",null);assertEquals("new",last(phones).getCallId());
+    }
+    @Test public void bootIceRequestClearsOrphanButSameBootKeepsCall(){
+        signal(false,"d","A","offer","old");
+        routes.route(true,"d","default",CallReplyRoutes.notice("answer","d","default",null,null,20000),this);
+        now.addAndGet(5000);
+        routes.deviceClock("d",25,this);
+        assertEquals("answer",last(phones).getType());
+        now.addAndGet(5000);
+        routes.deviceClock("d",2,this);
+        assertEquals("device_restarted",last(phones).getData());
+        assertEquals("old",last(phones).getCallId());
+        assertEquals("offer",last(devices).getType());
+        now.addAndGet(2001);
+        signal(false,"d","B","offer","new");
+        assertEquals("offer",last(devices).getType());
+        assertEquals("B",last(devices).getFrom());
     }
     @Test public void stalledDeliveryOnOneLineDoesNotBlockAnotherCounty() throws Exception{
         CountDownLatch blocked=new CountDownLatch(1),unblock=new CountDownLatch(1);

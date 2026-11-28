@@ -129,6 +129,8 @@ static void dispatch_mqtt_connection(bool connected)
     }
 }
 
+enum class SdpDirection { Disabled, Offer, Answer };
+
 typedef struct {
     char *device_id;
     char *peer_id;
@@ -137,6 +139,7 @@ typedef struct {
     char *ice_psw;
     bool signaling_ready;
     bool is_initiator;
+    SdpDirection sdp_direction; // Accessed by the WebRTC task as well as call control.
     bool ice_reload_started;
     esp_peer_signaling_cfg_t cfg;
     TaskHandle_t ice_timer;
@@ -147,6 +150,33 @@ typedef struct {
     char *pending_candidates[10];
     int pending_candidate_count;
 } mqtt_sig_t;
+
+static void set_sdp_direction(mqtt_sig_t *sg, SdpDirection direction)
+{
+    __atomic_store_n(&sg->sdp_direction, direction, __ATOMIC_RELEASE);
+}
+
+static void clear_pending_offer(mqtt_sig_t *sg)
+{
+    free(sg->pending_sdp);
+    sg->pending_sdp = NULL;
+    for (int i = 0; i < sg->pending_candidate_count; ++i) {
+        free(sg->pending_candidates[i]);
+        sg->pending_candidates[i] = NULL;
+    }
+    sg->pending_candidate_count = 0;
+    sg->pending_offer_waiting = false;
+    sg->incoming_offer_from[0] = '\0';
+}
+
+void mqtt_sig_cancel_negotiation(void)
+{
+    extern esp_peer_signaling_handle_t g_mqtt_sig_handle;
+    if (auto *sg = static_cast<mqtt_sig_t *>(g_mqtt_sig_handle)) {
+        set_sdp_direction(sg, SdpDirection::Disabled);
+        clear_pending_offer(sg);
+    }
+}
 
 static void mqtt_sig_apply_ice(mqtt_sig_t *sg, const char *url, const char *user, const char *password)
 {
@@ -207,6 +237,7 @@ void mqtt_sig_answer_call(void)
         // 必须先关闭旧的 peer connection！
         if (g_webrtc_handle) {
             ESP_LOGI(TAG, "First disable peer connection before re-enable");
+            set_sdp_direction(sg, SdpDirection::Disabled);
             esp_webrtc_enable_peer_connection(g_webrtc_handle, false);
             vTaskDelay(pdMS_TO_TICKS(200));
             ESP_LOGI(TAG, "Peer connection disabled, now re-enable");
@@ -234,6 +265,7 @@ void mqtt_sig_answer_call(void)
         
         if (g_webrtc_handle) {
             ESP_LOGI(TAG, "Enabling peer connection before sending SDP");
+            set_sdp_direction(sg, SdpDirection::Answer);
             esp_webrtc_enable_peer_connection(g_webrtc_handle, true);
         }
         
@@ -277,7 +309,7 @@ void mqtt_sig_answer_call(void)
     }
 }
 
-void mqtt_sig_reject_call(void)
+static void mqtt_sig_reject_call_impl(bool crossed)
 {
     extern esp_peer_signaling_handle_t g_mqtt_sig_handle;
     
@@ -290,17 +322,7 @@ void mqtt_sig_reject_call(void)
     
     ESP_LOGI(TAG, "Rejecting call from %s", sg->incoming_offer_from);
     
-    if (sg->pending_sdp) {
-        free(sg->pending_sdp);
-        sg->pending_sdp = NULL;
-    }
-    
-    for (int i = 0; i < sg->pending_candidate_count; i++) {
-        free(sg->pending_candidates[i]);
-        sg->pending_candidates[i] = NULL;
-    }
-    sg->pending_candidate_count = 0;
-    sg->pending_offer_waiting = false;
+    mqtt_sig_cancel_negotiation();
     
     Mqtt* mqtt = Network4g::GetMqttInstance();
     if (!mqtt || !mqtt->IsConnected()) {
@@ -309,16 +331,26 @@ void mqtt_sig_reject_call(void)
     }
     
     char topic[128];
-    char payload[128];
+    char payload[160];
     get_up_topic(topic, sizeof(topic));
     snprintf(payload, sizeof(payload), 
-             "{\"type\":\"reject\",\"from\":\"%s\",\"timestamp\":%ld}",
-             sg->device_id, (long)time(NULL));
+             "{\"type\":\"reject\",\"from\":\"%s\",\"timestamp\":%ld%s}",
+             sg->device_id, (long)time(NULL), crossed ? ",\"data\":\"crossed\"" : "");
     
     mqtt->Publish(topic, payload, 1);
     ESP_LOGI(TAG, "Reject sent: %s", payload);
     
     sg->incoming_offer_from[0] = '\0';
+}
+
+void mqtt_sig_reject_call(void)
+{
+    mqtt_sig_reject_call_impl(false);
+}
+
+void mqtt_sig_reject_crossed_call(void)
+{
+    mqtt_sig_reject_call_impl(true);
 }
 
 void mqtt_sig_close_call(void)
@@ -333,17 +365,7 @@ void mqtt_sig_close_call(void)
     mqtt_sig_t *sg = (mqtt_sig_t *)g_mqtt_sig_handle;
     
     ESP_LOGI(TAG, "Closing call");
-    
-    if (sg->pending_sdp) {
-        free(sg->pending_sdp);
-        sg->pending_sdp = NULL;
-    }
-    for (int i = 0; i < sg->pending_candidate_count; i++) {
-        free(sg->pending_candidates[i]);
-        sg->pending_candidates[i] = NULL;
-    }
-    sg->pending_candidate_count = 0;
-    sg->pending_offer_waiting = false;
+    mqtt_sig_cancel_negotiation();
     
     Mqtt* mqtt = Network4g::GetMqttInstance();
     if (!mqtt || !mqtt->IsConnected()) {
@@ -380,6 +402,7 @@ void mqtt_sig_send_ring(const char *target)
     mqtt_sig_t *sg = (mqtt_sig_t *)g_mqtt_sig_handle;
     
     sg->is_initiator = true;
+    set_sdp_direction(sg, SdpDirection::Offer);
 
     // The previous call may have been answered as a callee. Its cached ICE
     // role survives closing the media connection, so refresh that local role
@@ -421,6 +444,7 @@ void mqtt_sig_trigger_offer(void)
     
     mqtt_sig_t *sg = (mqtt_sig_t *)g_mqtt_sig_handle;
     sg->is_initiator = true;
+    set_sdp_direction(sg, SdpDirection::Offer);
     
     if (sg->cfg.on_connected) {
         ESP_LOGI(TAG, "mqtt_sig_trigger_offer: triggering peer connection");
@@ -471,16 +495,7 @@ void mqtt_sig_send_timeout(const char *target)
     
     ESP_LOGI(TAG, "Sending timeout to %s", target);
     
-    if (sg->pending_sdp) {
-        free(sg->pending_sdp);
-        sg->pending_sdp = NULL;
-    }
-    for (int i = 0; i < sg->pending_candidate_count; i++) {
-        free(sg->pending_candidates[i]);
-        sg->pending_candidates[i] = NULL;
-    }
-    sg->pending_candidate_count = 0;
-    sg->pending_offer_waiting = false;
+    mqtt_sig_cancel_negotiation();
     
     Mqtt* mqtt = Network4g::GetMqttInstance();
     if (!mqtt || !mqtt->IsConnected()) {
@@ -592,22 +607,28 @@ static void mqtt_message_handler(const std::string& topic, const std::string& pa
     } else if (strcmp(msg_type, "offer") == 0) {
         cJSON *sdp = cJSON_GetObjectItem(json, "data");
         cJSON *from = cJSON_GetObjectItem(json, "from");
-        if (sdp) {
+        const auto state = webrtc_get_call_state();
+        const bool crossed = state == CALL_STATE_OUTGOING || state == CALL_STATE_OUTGOING_CONNECTING;
+        if (cJSON_IsString(sdp) && (crossed || state == CALL_STATE_IDLE || state == CALL_STATE_RECONNECTING)) {
             ESP_LOGI(TAG, "Received offer SDP from %s, waiting for user to answer", from ? from->valuestring : "unknown");
             
             extern esp_peer_signaling_handle_t g_mqtt_sig_handle;
             if (g_mqtt_sig_handle) {
                 mqtt_sig_t *sg = (mqtt_sig_t *)g_mqtt_sig_handle;
-                sg->is_initiator = false;
-                
-                if (from && from->valuestring) {
-                    strncpy(sg->incoming_offer_from, from->valuestring, sizeof(sg->incoming_offer_from) - 1);
+                if (crossed) set_sdp_direction(sg, SdpDirection::Disabled);
+                if (sg->pending_offer_waiting) {
+                    cJSON_Delete(json);
+                    return;
                 }
-                
-                if (sg->pending_sdp) free(sg->pending_sdp);
+                if (cJSON_IsString(from)) {
+                    snprintf(sg->incoming_offer_from, sizeof(sg->incoming_offer_from), "%s", from->valuestring);
+                }
                 sg->pending_sdp = strdup(sdp->valuestring);
+                if (!sg->pending_sdp) {
+                    cJSON_Delete(json);
+                    return;
+                }
                 sg->pending_offer_waiting = true;
-                sg->pending_candidate_count = 0;
 
                 mqtt_sig_emit_event(MQTT_SIG_EVENT_REMOTE_OFFER, sg->incoming_offer_from);
                 ESP_LOGI(TAG, "Offer cached, waiting for user to answer/reject");
@@ -615,14 +636,13 @@ static void mqtt_message_handler(const std::string& topic, const std::string& pa
         }
     } else if (strcmp(msg_type, "answer") == 0) {
         cJSON *sdp = cJSON_GetObjectItem(json, "data");
-        if (sdp) {
+        const auto state = webrtc_get_call_state();
+        if (cJSON_IsString(sdp) && (state == CALL_STATE_OUTGOING || state == CALL_STATE_OUTGOING_CONNECTING)) {
             ESP_LOGI(TAG, "Received answer SDP");
             
             extern esp_peer_signaling_handle_t g_mqtt_sig_handle;
             if (g_mqtt_sig_handle) {
                 mqtt_sig_t *sg = (mqtt_sig_t *)g_mqtt_sig_handle;
-                sg->is_initiator = false;
-                
                 mqtt_sig_emit_event(MQTT_SIG_EVENT_REMOTE_ANSWER, sg->incoming_offer_from);
                 if (sg->cfg.on_msg) {
                     esp_peer_signaling_msg_t msg = {
@@ -680,37 +700,18 @@ static void mqtt_message_handler(const std::string& topic, const std::string& pa
                 }
             }
         }
-    } else if (strcmp(msg_type, "bye") == 0) {
-        // Peer closed
-        ESP_LOGI(TAG, "Received bye, closing connection");
+    } else if (strcmp(msg_type, "bye") == 0 || strcmp(msg_type, "reject") == 0) {
+        const bool rejected = strcmp(msg_type, "reject") == 0;
+        ESP_LOGI(TAG, "Received %s, closing connection", msg_type);
         extern esp_peer_signaling_handle_t g_mqtt_sig_handle;
         if (g_mqtt_sig_handle) {
             mqtt_sig_t *sg = (mqtt_sig_t *)g_mqtt_sig_handle;
-            mqtt_sig_emit_event(MQTT_SIG_EVENT_REMOTE_CLOSE, sg->incoming_offer_from);
-            if (sg->cfg.on_msg) {
-                esp_peer_signaling_msg_t msg = {
-                    .type = ESP_PEER_SIGNALING_MSG_BYE,
-                    .data = NULL,
-                    .size = 0,
-                };
-                sg->cfg.on_msg(&msg, sg->cfg.ctx);
-            }
-        }
-    } else if (strcmp(msg_type, "reject") == 0) {
-        // Peer closed
-        ESP_LOGI(TAG, "Received reject, closing connection");
-        extern esp_peer_signaling_handle_t g_mqtt_sig_handle;
-        if (g_mqtt_sig_handle) {
-            mqtt_sig_t *sg = (mqtt_sig_t *)g_mqtt_sig_handle;
-            mqtt_sig_emit_event(MQTT_SIG_EVENT_REMOTE_REJECT, sg->incoming_offer_from);
-            if (sg->cfg.on_msg) {
-                esp_peer_signaling_msg_t msg = {
-                    .type = ESP_PEER_SIGNALING_MSG_BYE,
-                    .data = NULL,
-                    .size = 0,
-                };
-                sg->cfg.on_msg(&msg, sg->cfg.ctx);
-            }
+            set_sdp_direction(sg, SdpDirection::Disabled);
+            // The call-control task owns teardown. Calling the SDK BYE hook
+            // here duplicates that operation and can wait on the peer task
+            // while holding the call-control lock.
+            mqtt_sig_emit_event(rejected ? MQTT_SIG_EVENT_REMOTE_REJECT : MQTT_SIG_EVENT_REMOTE_CLOSE,
+                               sg->incoming_offer_from);
         }
     } else if (strcmp(msg_type, "ota") == 0) {
         // OTA 升级消息
@@ -917,8 +918,12 @@ static int mqtt_signal_send_msg(esp_peer_signaling_handle_t h, esp_peer_signalin
         return -1;
     }
 
+    const auto direction = __atomic_load_n(&sg->sdp_direction, __ATOMIC_ACQUIRE);
+    if (msg->type == ESP_PEER_SIGNALING_MSG_SDP || msg->type == ESP_PEER_SIGNALING_MSG_CANDIDATE) {
+        if (direction == SdpDirection::Disabled) return 0;
+    }
     if (msg->type == ESP_PEER_SIGNALING_MSG_SDP) {
-        if (sg->is_initiator) {
+        if (direction == SdpDirection::Offer) {
             ESP_LOGI(TAG, "Sending offer SDP");
             return mqtt_send_up(sg, "offer", (char *)msg->data);
         } else {

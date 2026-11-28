@@ -13,66 +13,51 @@ import wave
 ROOT = Path(__file__).resolve().parents[1]
 RATE = 16000
 DURATION = 4
-TONES = (
-    # A soft telephone double-ring, with a fifth rather than two beating pitches.
-    ('incoming', 'ring.aac', (660, 990, 1320), (.67, .23, .10), .77,
-     ((.06, .48), (.64, 1.12), (2.06, 2.48), (2.64, 3.12))),
-    # Keep a familiar local ringback pitch; a second harmonic carries on small speakers.
-    ('outgoing', 'outgoing.aac', (450, 900), (.73, .27), .73, ((.06, 1.06),)),
-)
+
+
+def melody(rate, duration, notes, amplitude):
+    samples = array('h', [0]) * round(rate * duration)
+    for start, length, frequency in notes:
+        offset, count = round(start * rate), round(length * rate)
+        for index in range(count):
+            t = index / rate
+            attack = min(1.0, t / .015)
+            release = min(1.0, (length - t) / .075)
+            envelope = attack * release * math.exp(-3 * t)
+            wave_sum = .89 * math.sin(2 * math.pi * frequency * t) + .11 * math.sin(4 * math.pi * frequency * t)
+            samples[offset + index] += round(amplitude * envelope * wave_sum)
+    if sys.byteorder != 'little':
+        samples.byteswap()
+    return samples.tobytes()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ffmpeg', default=shutil.which('ffmpeg'))
-    parser.add_argument('--only', choices=('incoming', 'outgoing'))
     args = parser.parse_args()
     if not args.ffmpeg:
         parser.error('Install FFmpeg or specify --ffmpeg PATH')
     preview = ROOT / 'build/call-tones'
     preview.mkdir(parents=True, exist_ok=True)
-    records = []
-    for name, filename, frequencies, weights, peak, pulses in TONES:
-        if args.only and args.only != name:
-            continue
-        signal = []
-        for index in range(RATE * DURATION):
-            t, value = index / RATE, 0.0
-            for start, end in pulses:
-                if start <= t < end:
-                    fade = min(1.0, (t - start) / .025, (end - t) / .065)
-                    envelope = .5 - .5 * math.cos(math.pi * fade)
-                    value = envelope * sum(w * math.sin(2 * math.pi * f * (t - start))
-                                           for f, w in zip(frequencies, weights))
-                    if name == 'incoming':
-                        value *= .92 + .08 * math.cos(2 * math.pi * 14 * (t - start))
-                    break
-            signal.append(value)
-        scale = peak * 32767 / max(map(abs, signal))
-        samples = array('h', (round(value * scale) for value in signal))
-        if sys.byteorder != 'little':
-            samples.byteswap()
-        wav = preview / (name + '.wav')
-        with wave.open(str(wav), 'wb') as output:
-            output.setnchannels(1)
-            output.setsampwidth(2)
-            output.setframerate(RATE)
-            output.writeframes(samples.tobytes())
-        target = ROOT / 'main' / filename
-        subprocess.run([args.ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-i', str(wav),
-                        '-map_metadata', '-1', '-c:a', 'aac', '-profile:a', 'aac_low',
-                        '-ar', str(RATE), '-ac', '1', '-b:a', '32k', '-f', 'adts', str(target)], check=True)
-        records.append(dict(name=name, file=filename, sample_rate=RATE, channels=1,
-                            duration_seconds=DURATION, frequencies_hz=frequencies,
-                            pulses_seconds=pulses, size=target.stat().st_size,
-                            sha256=hashlib.sha256(target.read_bytes()).hexdigest()))
-        if name == 'incoming':
-            records[-1]['tremolo_hz'] = 14
-        print(f'{name}: {target.name}; preview: {wav}')
+    wav = preview / 'outgoing.wav'
+    with wave.open(str(wav), 'wb') as output:
+        output.setparams((1, 2, RATE, 0, 'NONE', 'not compressed'))
+        output.writeframes(melody(RATE, DURATION, ((.10, .34, 440), (.31, .41, 554.37),
+                                                   (.55, .47, 659.25), (.85, .65, 554.37)), 11200))
+    target = ROOT / 'main/outgoing.aac'
+    subprocess.run([args.ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-i', str(wav),
+                    '-map_metadata', '-1', '-c:a', 'aac', '-profile:a', 'aac_low',
+                    '-ar', str(RATE), '-ac', '1', '-b:a', '32k', '-f', 'adts', str(target)], check=True)
+    cue = ROOT / 'main/connected_tone.pcm'
+    cue.write_bytes(melody(8000, .22, ((0, .10, 740), (.075, .145, 988)), 9600))
+    records = [dict(name=name, file=file.name, sample_rate=rate, channels=1, duration_seconds=duration,
+                    size=file.stat().st_size, sha256=hashlib.sha256(file.read_bytes()).hexdigest())
+               for name, file, rate, duration in [('outgoing', target, RATE, DURATION), ('connected', cue, 8000, .22)]]
     manifest = ROOT / 'main/call-tones.json'
-    if args.only and manifest.exists():
-        records += [r for r in json.loads(manifest.read_text(encoding='utf-8')) if r['name'] != args.only]
-    manifest.write_text(json.dumps(records, indent=2) + '\n', encoding='utf-8')
+    if manifest.exists():
+        voices = [r for r in json.loads(manifest.read_text(encoding='utf-8-sig')) if r['name'] not in ('outgoing', 'connected')]
+        records = voices + records
+    manifest.write_text(json.dumps(records, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
 
 
 if __name__ == '__main__':

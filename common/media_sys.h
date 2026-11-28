@@ -59,6 +59,12 @@ int test_capture_to_player(void);
  */
 int play_music(const uint8_t *data, int size, int duration);
 
+/* Play an ADTS announcement once, then repeat the ADTS waiting music. */
+int play_music_with_intro(const uint8_t *intro, int intro_size, const uint8_t *loop, int loop_size, int duration);
+
+void media_sys_play_call_connected(void);
+void media_sys_cancel_call_connected(void);
+
 /**
  * @brief  Stop music
  *

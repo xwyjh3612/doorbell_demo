@@ -80,6 +80,13 @@ if sys.platform != "win32":
 subprocess.run(udp_command, check=True, cwd=root)
 subprocess.run([str(udp_binary)], check=True, cwd=root, timeout=60)
 
+ice_udp_binary = output / ("test_ice_udp_inbox.exe" if sys.platform == "win32" else "test_ice_udp_inbox")
+ice_udp_command = ota_command[:2] if Path(compiler).stem == "zig" else ota_command[:1]
+ice_udp_command += ["-std=c++17", "-I", str(root / "main"),
+                    str(root / "tests/host/test_ice_udp_inbox.cpp"), "-o", str(ice_udp_binary)]
+subprocess.run(ice_udp_command, check=True, cwd=root)
+subprocess.run([str(ice_udp_binary)], check=True, cwd=root, timeout=30)
+
 radar_binary = output / ("test_radar_frame_parser.exe" if sys.platform == "win32" else "test_radar_frame_parser")
 radar_command = [compiler] + (["cc"] if Path(compiler).stem == "zig" else [])
 radar_command += ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(root / "main"),

@@ -2,35 +2,22 @@
   {
     "name": "incoming",
     "file": "ring.aac",
+    "text": "有对讲呼入，按 A 键接听。",
+    "voice": "Microsoft Huihui Desktop",
     "sample_rate": 16000,
     "channels": 1,
-    "duration_seconds": 4,
-    "frequencies_hz": [
-      660,
-      990,
-      1320
-    ],
-    "pulses_seconds": [
-      [
-        0.06,
-        0.48
-      ],
-      [
-        0.64,
-        1.12
-      ],
-      [
-        2.06,
-        2.48
-      ],
-      [
-        2.64,
-        3.12
-      ]
-    ],
-    "size": 12242,
-    "sha256": "e45b44df1e83830e933a24693c8740fe3396c42e6ddb4c48b8fd178b8d64bdda",
-    "tremolo_hz": 14
+    "size": 14985,
+    "sha256": "ee4fd5612246b54e526eee6f71d04ca20f47d72628fce1e096cfa38e53e3ca22"
+  },
+  {
+    "name": "outgoing_intro",
+    "file": "outgoing_intro.aac",
+    "text": "已呼出。",
+    "voice": "Microsoft Huihui Desktop",
+    "sample_rate": 16000,
+    "channels": 1,
+    "size": 5361,
+    "sha256": "65ebcf320b386e51c45bff5c31d73d05ecea9f2f5a24f236a028246ffe44ce81"
   },
   {
     "name": "outgoing",
@@ -38,17 +25,16 @@
     "sample_rate": 16000,
     "channels": 1,
     "duration_seconds": 4,
-    "frequencies_hz": [
-      450,
-      900
-    ],
-    "pulses_seconds": [
-      [
-        0.06,
-        1.06
-      ]
-    ],
-    "size": 6018,
-    "sha256": "9c1dae183c698a6edb282c86c8b609aa6191c3ca49ccb75ffab2d06bc00774d8"
+    "size": 7909,
+    "sha256": "87ae6af43d7992273a8c3754582d54acc639dfc2949d29393aa5261e04307166"
+  },
+  {
+    "name": "connected",
+    "file": "connected_tone.pcm",
+    "sample_rate": 8000,
+    "channels": 1,
+    "duration_seconds": 0.22,
+    "size": 3520,
+    "sha256": "656c0ebb49c5b293f85e030e632c493ebadc299295318bf7b87ebe2add740e21"
   }
 ]

@@ -50,6 +50,26 @@ const screenshot = async name => {
 };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const packageName = 'com.youkong.voiceintercom';
+const verifyRingtone = process.env.VOICE_TEST_RINGTONE === '1';
+const ringtoneUid = verifyRingtone ? (await adb('shell', 'cmd', 'package', 'list', 'packages', '-U', packageName))
+  .match(/package:com\.youkong\.voiceintercom uid:(\d+)\b/)?.[1] : null;
+if (verifyRingtone && !ringtoneUid) throw Error('Cannot identify playback owner');
+const checkRingtone = async (expected, scenario) => {
+  if (!verifyRingtone) return;
+  for (let i = 0; i < 10; i++) {
+    const dump = await adb('shell', 'dumpsys', 'audio');
+    const players = dump.slice(dump.indexOf('PlaybackActivityMonitor dump time')).split('players events:')[0];
+    const playing = players.split('\n').some(line => line.includes(`u/pid:${ringtoneUid}/`)
+      && /state:started\b/.test(line) && /USAGE_NOTIFICATION_RINGTONE\b/.test(line));
+    if (playing === expected) {
+      console.log('PASS ringtone', scenario, expected ? 'playing' : 'released');
+      results.push({name:`ringtone-${scenario}`, playing});
+      return;
+    }
+    await pause(250);
+  }
+  throw Error('Ringtone playback state did not match ' + scenario);
+};
 const originalPreferences = await adb('shell', 'run-as', packageName, 'cat', 'shared_prefs/intercom.xml').catch(() => null);
 const originalWhitelist = await adb('shell', 'dumpsys', 'deviceidle', 'whitelist');
 const originalLockDisabled = (await adb('shell', 'locksettings', 'get-disabled')).trim();
@@ -177,10 +197,12 @@ try {
   const beforeAccept = messages.length;
   mqtt.publish({ type: 'ring', data: 'RING', target: local }); await waitUi('设备来电');
   const foregroundIncoming = await adb('shell', 'dumpsys', 'notification');
+  await checkRingtone(true, 'foreground-ringing');
   if (!/NotificationRecord[^\n]*pkg=com.youkong.voiceintercom[^\n]*id=11/.test(foregroundIncoming)) {
     throw Error('Device call must post the incoming notification');
   }
   await click('接听来电'); await connected('ring-accept-offer');
+  await checkRingtone(false, 'foreground-answered');
   if (!messages.slice(beforeAccept).some(m => m.type === 'customized' && m.data === 'ACCEPT_CALL')) throw Error('No ACCEPT_CALL received');
   await click('挂断通话'); await waitUi('待机');
 
@@ -202,9 +224,11 @@ try {
     await page.evaluate(() => qaInit('ring'));
     mqtt.publish({ type: 'ring', data: 'RING', target: local });
     await pause(1500);
+    await checkRingtone(true, 'background-ringing');
     await adb('shell', 'cmd', 'statusbar', 'expand-notifications');
     await pause(800); await screenshot('background-incoming-notification');
     await notificationClick('接听', 'Answer'); await connected('background-notification-answer');
+    await checkRingtone(false, 'background-answered');
     await adb('shell', 'input', 'keyevent', '4');
     await pause(1500);
     // Audio counters must continue increasing after the Activity is destroyed.
@@ -234,10 +258,12 @@ try {
     await page.evaluate(() => qaInit('ring'));
     mqtt.publish({ type: 'ring', data: 'RING', target: local });
     await waitUi('设备来电'); await screenshot('lockscreen-incoming');
+    await checkRingtone(true, 'lockscreen-ringing');
     const locked = await adb('shell', 'dumpsys', 'window', 'policy');
     if (!/showing=true|mShowingLockscreen=true|mKeyguardShowing=true/.test(locked)) throw Error('Keyguard was not showing');
     if (!/(?:^|\n)\s*secure=true/.test(locked)) throw Error('PIN-secured keyguard was not enabled');
     await click('接听来电'); await connected('doze-lockscreen-answer');
+    await checkRingtone(false, 'lockscreen-answered');
     await adb('shell', 'dumpsys', 'deviceidle', 'unforce');
     await adb('shell', 'input', 'keyevent', '223');
     const lockBefore = await count(); await pause(10000); const lockAfter = await count();
@@ -263,6 +289,7 @@ try {
     await adb('shell', 'input', 'keyevent', '3');
     await adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await pause(700);
     await notificationClick('拒接', 'Decline'); await pause(800);
+    await checkRingtone(false, 'background-rejected');
     if (!messages.slice(rejectStart).some(m => m.type === 'reject')) throw Error('Notification rejection not forwarded');
     results.push({ name: 'background-notification-reject', passed: true });
     await adb('shell', 'cmd', 'statusbar', 'collapse');

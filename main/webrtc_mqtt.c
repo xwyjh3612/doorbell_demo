@@ -154,6 +154,7 @@ static void call_ctx_clear_last_remote_id(void)
 
 static void call_ctx_reset_idle(bool clear_peer)
 {
+    media_sys_cancel_call_connected();
     g_call_ctx.state = CALL_STATE_IDLE;
     g_call_ctx.has_pending_offer = false;
     g_call_ctx.reconnect_eligible = false;
@@ -186,7 +187,6 @@ static void call_ctx_change_state(call_state_t new_state, const char *reason)
              reason ? reason : "none");
     g_call_ctx.state = new_state;
     if (new_state == CALL_STATE_IDLE ||
-        new_state == CALL_STATE_OUTGOING_CONNECTING ||
         new_state == CALL_STATE_INCOMING_CONNECTING ||
         new_state == CALL_STATE_CONNECTED) {
         stop_music();
@@ -266,6 +266,20 @@ static void process_mqtt_event(mqtt_sig_event_t event, const char *peer_id)
                 mqtt_sig_reject_call();
                 break;
             }
+            if (event == MQTT_SIG_EVENT_REMOTE_OFFER &&
+                (g_call_ctx.state == CALL_STATE_OUTGOING || g_call_ctx.state == CALL_STATE_OUTGOING_CONNECTING)) {
+                // Both sides dialed. Clear the pending offer and stop this attempt
+                // before allowing another call through the existing signaling path.
+                ESP_LOGI(TAG, "Canceling crossed incoming and outgoing calls");
+                stop_call_timeout();
+                cancel_reconnect();
+                mqtt_sig_reject_crossed_call();
+                call_ctx_reset_idle(true);
+                if (webrtc) {
+                    esp_webrtc_enable_peer_connection(webrtc, false);
+                }
+                break;
+            }
             if (g_call_ctx.state == CALL_STATE_IDLE || g_call_ctx.state == CALL_STATE_RECONNECTING) {
                 cancel_reconnect();
                 call_serial++;
@@ -281,18 +295,28 @@ static void process_mqtt_event(mqtt_sig_event_t event, const char *peer_id)
             if (g_call_ctx.state == CALL_STATE_OUTGOING) {
                 call_ctx_change_state(CALL_STATE_OUTGOING_CONNECTING, "remote_answer");
             }
+            if (g_call_ctx.state == CALL_STATE_OUTGOING_CONNECTING) {
+                stop_music();
+            }
             break;
         case MQTT_SIG_EVENT_REMOTE_REJECT:
         case MQTT_SIG_EVENT_REMOTE_CLOSE:
-        case MQTT_SIG_EVENT_REMOTE_TIMEOUT:
+        case MQTT_SIG_EVENT_REMOTE_TIMEOUT: {
+            mqtt_sig_cancel_negotiation();
+            if (g_call_ctx.state == CALL_STATE_IDLE) {
+                break;
+            }
             stop_call_timeout();
             g_call_ctx.hangup_by_self = false;
             cancel_reconnect();
             call_ctx_reset_idle(true);
+            TickType_t release_started = xTaskGetTickCount();
             if (webrtc) {
                 esp_webrtc_enable_peer_connection(webrtc, false);
             }
+            ESP_LOGI(TAG, "远端挂断收尾完成: %lu ms", (unsigned long)(xTaskGetTickCount() - release_started) * portTICK_PERIOD_MS);
             break;
+        }
         default:
             break;
     }
@@ -320,12 +344,12 @@ static void process_peer_cmd(const char *cmd)
         return;
     }
     if (SAME_STR(cmd, DOOR_BELL_RING_CMD)) {
-        play_tone(DOOR_BELL_TONE_INCOMING);
         if (g_call_ctx.state == CALL_STATE_IDLE) {
             g_call_ctx.is_initiator = false;
             g_call_ctx.hangup_by_self = false;
             g_call_ctx.reconnect_eligible = false;
             call_ctx_change_state(CALL_STATE_INCOMING, "peer_ring_cmd");
+            play_tone(DOOR_BELL_TONE_INCOMING);
         }
         if (g_call_ctx.state == CALL_STATE_INCOMING) {
             esp_webrtc_enable_peer_connection(webrtc, true);
@@ -343,6 +367,8 @@ static void process_peer_cmd(const char *cmd)
         if (g_call_ctx.state == CALL_STATE_OUTGOING) {
             call_ctx_change_state(CALL_STATE_OUTGOING_CONNECTING, "peer_accepted");
         }
+        // The local MQTT adapter also emits ACCEPT_CALL to start an offer.
+        // Keep playing until the remote SDP answer or the media handoff.
         esp_webrtc_enable_peer_connection(webrtc, true);
     } else if (SAME_STR(cmd, DOOR_BELL_CALL_DENIED_CMD) || SAME_STR(cmd, DOOR_BELL_CALL_REJECTED_CMD)) {
         ESP_LOGI(TAG, "Call rejected by peer");
@@ -381,11 +407,15 @@ static void process_webrtc_event(esp_webrtc_event_type_t event)
         g_call_ctx.reconnect_attempts = 0;
         g_call_ctx.reconnect_task_running = false;
         call_ctx_change_state(CALL_STATE_CONNECTED, "webrtc_connected");
+        if (g_call_ctx.is_initiator) {
+            media_sys_play_call_connected();
+        }
     } else if (event == ESP_WEBRTC_EVENT_DISCONNECTED || event == ESP_WEBRTC_EVENT_CONNECT_FAILED) {
         if (g_call_ctx.state == CALL_STATE_IDLE || g_call_ctx.state == CALL_STATE_RECONNECTING) {
             return;
         }
         stop_call_timeout();
+        mqtt_sig_cancel_negotiation();
         call_ctx_reset_idle(false);
         if (webrtc) {
             esp_webrtc_enable_peer_connection(webrtc, false);
@@ -520,6 +550,7 @@ static void process_cmd(const char *cmd)
             return;
         }
         ESP_LOGI(TAG, "User rejecting call");
+        stop_music();
         g_call_ctx.hangup_by_self = true;
         cancel_reconnect();
         mqtt_sig_reject_call();
@@ -531,6 +562,7 @@ static void process_cmd(const char *cmd)
             return;
         }
         ESP_LOGI(TAG, "User closing call");
+        stop_music();
         g_call_ctx.hangup_by_self = true;
         cancel_reconnect();
         mqtt_sig_close_call();

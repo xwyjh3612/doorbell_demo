@@ -12,6 +12,11 @@ endif()
 if(CONFIG_VOICE_ML307_USB_OBSERVER)
     list(APPEND voice_sources "ml307_usb_observer.c")
 endif()
+if(CONFIG_VOICE_HELP_KEYWORD_PREVIEW)
+    list(APPEND voice_sources "help_keyword.cpp")
+    set(voice_help_prompt "help_confirm.aac")
+endif()
 idf_component_register(SRCS ${voice_sources}
                        EMBED_TXTFILES "ring.aac" "outgoing.aac" "open.aac" "join.aac"
+                       EMBED_FILES "outgoing_intro.aac" "connected_tone.pcm" ${voice_help_prompt}
                        INCLUDE_DIRS ".")

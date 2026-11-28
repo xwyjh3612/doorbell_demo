@@ -8,6 +8,9 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
+#include "help_keyword.h"
+#endif
 
 namespace {
 constexpr int kMaxBytes = 4096;
@@ -105,13 +108,23 @@ esp_capture_err_t start(esp_capture_audio_src_if_t *p)
     xSemaphoreTake(s->request, 0);
     xSemaphoreTake(s->ready, 0);
     xSemaphoreTake(s->exited, 0);
+#if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
+    if (!voice_help_capture_begin()) return ESP_CAPTURE_ERR_TIMEOUT;
+#endif
     auto ret = s->source->start(s->source);
+    // A failed source start can leave the codec open; hold the idle listener off
+    // so that it cannot reopen that codec or remap the shared model underneath it.
     if (ret != ESP_CAPTURE_ERR_OK) return ret;
     s->started = true;
     s->running.store(true);
     if (xTaskCreatePinnedToCore(drain, "AFE_FETCH", 8192, s, 16, nullptr, 0) != pdPASS) {
         s->running.store(false);
-        s->source->stop(s->source);
+        auto stop_ret = s->source->stop(s->source);
+#if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
+        if (stop_ret == ESP_CAPTURE_ERR_OK) voice_help_capture_end();
+#else
+        (void)stop_ret;
+#endif
         s->started = false;
         return ESP_CAPTURE_ERR_NO_RESOURCES;
     }
@@ -162,6 +175,9 @@ esp_capture_err_t stop(esp_capture_audio_src_if_t *p)
     }
     auto ret = s->source->stop(s->source);
     s->started = false;
+#if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
+    if (ret == ESP_CAPTURE_ERR_OK) voice_help_capture_end();
+#endif
     ESP_LOGI(TAG, "AFE reader stopped; overwritten old PCM frames=%lu", (unsigned long)s->overwritten);
     return ret;
 }

@@ -8,7 +8,7 @@ typedef struct {
 } FakeQueue;
 static TickType_t fake_now;
 static bool fake_ota;
-static int ring_count, disable_count, close_count, timeout_count, answer_count;
+static int ring_count, disable_count, close_count, timeout_count, answer_count, crossed_count;
 static int tone_count, active_tone = -1;
 static event_handler_t fake_event_handler;
 static app_config_t config = {.call_timeout = 120};
@@ -65,6 +65,8 @@ int esp_webrtc_set_media_provider(esp_webrtc_handle_t h, esp_webrtc_media_provid
 int esp_webrtc_set_event_handler(esp_webrtc_handle_t h, event_handler_t cb, void *ctx) { fake_event_handler = cb; return 0; }
 void *esp_peer_get_default_impl(void) { return NULL; }
 int media_sys_get_provider(esp_webrtc_media_provider_t *p) { return 0; }
+void media_sys_cancel_call_connected(void) {}
+void media_sys_play_call_connected(void) {}
 int stop_music(void) { active_tone = -1; return 0; }
 int play_tone(door_bell_tone_type_t tone) { tone_count++; active_tone = tone; return 0; }
 app_config_t *app_config_get(void) { return &config; }
@@ -75,6 +77,8 @@ void mqtt_sig_send_ring(const char *target) { ring_count++; }
 void mqtt_sig_send_timeout(const char *target) { timeout_count++; }
 void mqtt_sig_answer_call(void) { answer_count++; }
 void mqtt_sig_reject_call(void) {}
+void mqtt_sig_reject_crossed_call(void) { crossed_count++; }
+void mqtt_sig_cancel_negotiation(void) {}
 void mqtt_sig_close_call(void) {}
 const esp_peer_signaling_impl_t *esp_signaling_get_mqtt_impl(void) { return NULL; }
 
@@ -100,7 +104,7 @@ static void reset_fixture(void) {
     assert(start_webrtc("mqtt") == 0);
     pump();
     ring_count = disable_count = close_count = timeout_count = 0;
-    answer_count = 0;
+    answer_count = crossed_count = 0;
     tone_count = 0;
     active_tone = -1;
 }
@@ -298,6 +302,23 @@ static void test_boot_stale_call_and_ota(void) {
     assert(ring_count == 0 && webrtc_get_call_state() == CALL_STATE_IDLE);
 }
 
+static void test_crossed_calls_end_then_allow_redial(void) {
+    reset_fixture();
+    assert(voice_call_offer("remote_a") == 0);
+    pump();
+    assert(webrtc_get_call_state() == CALL_STATE_OUTGOING);
+    on_mqtt_signaling_event(MQTT_SIG_EVENT_REMOTE_OFFER, "remote_b", NULL);
+    pump();
+    assert(crossed_count == 1 && disable_count > 0 && webrtc_get_call_state() == CALL_STATE_IDLE);
+    send_cmd("answer");
+    pump();
+    assert(answer_count == 0);
+    on_mqtt_signaling_event(MQTT_SIG_EVENT_REMOTE_OFFER, "remote_b", NULL);
+    pump();
+    assert(webrtc_get_call_state() == CALL_STATE_INCOMING);
+    assert(strcmp(webrtc_get_peer_id(), "remote_b") == 0);
+}
+
 int main(void) {
     test_close_then_redial();
     test_three_retries_after_disconnect();
@@ -310,6 +331,7 @@ int main(void) {
     test_call_tones_and_network_prompt();
     test_boot_answer_and_debounce();
     test_boot_stale_call_and_ota();
-    puts("PASS: 11 call lifecycle scenarios, including BOOT answer, debounce and stale-key guards");
+    test_crossed_calls_end_then_allow_redial();
+    puts("PASS: 12 call lifecycle scenarios, including crossed calls and BOOT answer");
     return 0;
 }

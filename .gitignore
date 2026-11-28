@@ -39,3 +39,6 @@ coverage_report/
 .vscode
 **/target
 /logs/freerouting.log
+
+# KiCad saves personal view settings beside the board file.
+*.kicad_prl

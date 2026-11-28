@@ -1,0 +1,28 @@
+{
+  "started": "2026-11-28T12:23:16.7913323+08:00",
+  "checkpoint": "2026-11-28T12:43:16.7913323+08:00",
+  "elapsedSeconds": 1205.5,
+  "appPassed": true,
+  "appScenarios": 9,
+  "edgePassed": 49,
+  "edgeFailed": 0,
+  "edgeReport": 49,
+  "edgePhase": "running",
+  "steadyMilliseconds": 300022,
+  "steadyRtp": {
+    "atMs": 300019,
+    "rx": 14706,
+    "tx": 14752,
+    "playback": {
+      "state": "running",
+      "peak": 1,
+      "nonzero": 5997
+    },
+    "deviceRtp": true
+  },
+  "validOversizeDtls": 50,
+  "panic": 0,
+  "afeFull": 0,
+  "networkDisconnect": 0,
+  "peerConnectFailed": 0
+}

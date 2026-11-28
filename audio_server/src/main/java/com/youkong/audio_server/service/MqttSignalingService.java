@@ -227,6 +227,9 @@ public class MqttSignalingService {
             log.error("无法从主题提取设备ID: {}", topic);
             return;
         }
+        if (DispatchAlerts.valid(deviceId) && request.getTimestamp() != null) {
+            replyRoutes.deviceClock(deviceId, request.getTimestamp(), delivery);
+        }
 
         // 构建 ICE 响应
         SignalingMessage response = new SignalingMessage();
