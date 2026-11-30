@@ -8,7 +8,8 @@
 // mailbox; send never waits for AT or grows a retry queue.
 class VoiceUsbUdp final : public Udp {
 public:
-    VoiceUsbUdp();
+    using SocketBinder = int (*)(int);
+    explicit VoiceUsbUdp(SocketBinder binder = nullptr);
     ~VoiceUsbUdp() override;
     bool Connect(const std::string& host,int port) override;
     void Disconnect() override;
@@ -16,8 +17,10 @@ public:
     int GetLastError() override { return last_error_.load(); }
 private:
     void receive();
+    SocketBinder binder_;
     int fd_=-1;
     std::atomic<bool> running_{false};
     std::atomic<int> last_error_{0};
+    unsigned sent_=0, dropped_=0, received_=0;
     EventGroupHandle_t stopped_=nullptr;
 };

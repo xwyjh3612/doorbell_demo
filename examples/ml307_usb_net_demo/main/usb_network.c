@@ -33,6 +33,7 @@ static EventGroupHandle_t events;
 static esp_netif_t *netif;
 static unsigned links, losses, ips;
 static const int GOT_IP=BIT0;
+static const int DIAL_ACCEPTED=BIT1;
 static const uart_port_t AT_UART=UART_NUM_1;
 #ifdef CONFIG_VOICE_TEST_ECM
 #define TEST_ECM 1
@@ -72,10 +73,20 @@ static void at_setup(void *arg)
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
     if(!ready){ESP_LOGE(TAG,"AT not responsive; no reset attempted");vTaskDelete(NULL);return;}
+    bool sim_ready=false;
+    for(int retry=0;retry<3;retry++){
+        if(at_command("AT+CPIN?",response,sizeof(response),1000) && strstr(response,"+CPIN: READY")){
+            sim_ready=true;break;
+        }
+        if(retry<2)vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    ESP_LOGI(TAG,"sim_ready=%d",sim_ready);
+    if(!sim_ready){ESP_LOGW(TAG,"SIM not ready; observing the USB interface without dialing");vTaskDelete(NULL);return;}
     if(!at_command("ATE0",response,sizeof(response),1000))goto failed;
     if(at_command("AT+CGMR",response,sizeof(response),1000)){
         /* Only print known module version token, no IMEI/ICCID/APN. */
         char *version=strstr(response,"ML307R-");
+        if(!version)version=strstr(response,"ML307C-");
         if(version){char *end=strpbrk(version,"\r\n");if(end)*end=0;ESP_LOGI(TAG,"version=%.96s",version);}
     }
     if(!at_command("AT+MDIALUPCFG=\"mode\"",response,sizeof(response),1000))goto failed;
@@ -108,7 +119,7 @@ static void at_setup(void *arg)
     for(int retry=0;retry<3;retry++){
         bool ok=at_command("AT+MDIALUP=1,1",response,sizeof(response),3000);
         ESP_LOGI(TAG,"dial_command accepted=%d attempt=%d",ok,retry+1);
-        if(ok){vTaskDelete(NULL);return;}
+        if(ok){xEventGroupSetBits(events,DIAL_ACCEPTED);vTaskDelete(NULL);return;}
         vTaskDelay(pdMS_TO_TICKS(5000));
     }
 failed:
@@ -134,7 +145,7 @@ static void connectivity(void *arg)
 {
     unsigned checks=0,dns_failures=0,tcp_failures=0;
     while(1){
-        xEventGroupWaitBits(events,GOT_IP,pdFALSE,pdTRUE,portMAX_DELAY);
+        xEventGroupWaitBits(events,GOT_IP|DIAL_ACCEPTED,pdFALSE,pdTRUE,portMAX_DELAY);
         struct addrinfo hint={.ai_family=AF_INET,.ai_socktype=SOCK_STREAM},*answer=NULL;
         int64_t start=esp_timer_get_time();
         int err=getaddrinfo("voice.2811.top","443",&hint,&answer);
@@ -199,6 +210,7 @@ void app_main(void)
     netif=esp_netif_new(&cfg);assert(netif);
     iot_eth_netif_glue_handle_t glue=iot_eth_new_netif_glue(eth);assert(glue);
     ESP_ERROR_CHECK(esp_netif_attach(netif,glue));ESP_ERROR_CHECK(iot_eth_start(eth));
-    assert(xTaskCreate(at_setup,"usb_test_at",4096,NULL,5,NULL)==pdPASS);
+    /* UART response storage and newlib formatting share this stack during mode switching. */
+    assert(xTaskCreate(at_setup,"usb_test_at",8192,NULL,5,NULL)==pdPASS);
     assert(xTaskCreate(connectivity,"usb_test_net",4096,NULL,5,NULL)==pdPASS);
 }

@@ -1,0 +1,14 @@
+--- a/iot_usbh_rndis.c
++++ b/iot_usbh_rndis.c
+@@ -654,6 +654,11 @@
+         if (events & RNDIS_CONNECTED) {
+             ret = usbh_rndis_connect(rndis);
+             if (ret == ESP_OK) {
++                // ML307 handshake replies are polled synchronously. Old notifications
++                // can arrive slightly after the reply has already been consumed.
++                vTaskDelay(pdMS_TO_TICKS(25));
++                unsigned startup_notices = atomic_exchange(&rndis->pending_responses, 0);
++                ESP_LOGI(TAG, "DIAG ignored consumed startup notifications=%u", startup_notices);
+                 ESP_LOGI(TAG, "RNDIS connected success");
+             } else {
+                 ESP_LOGE(TAG, "RNDIS connected failed, please reconnect");
