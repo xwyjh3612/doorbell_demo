@@ -1,0 +1,23 @@
+stdout Note: Compatibility modes selected: ps
+stdout Circuit: added-100us
+stdout Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
+stdout Using SPARSE 1.3 as Direct Linear Solver
+stderr Note: Starting dynamic gmin stepping
+stderr Note: Dynamic gmin stepping completed
+stdout Initial Transient Solution
+stdout --------------------------
+stdout Node                                   Voltage
+stdout ----                                   -------
+stdout source                                 3.74511
+stdout enable                                     3.3
+stdout feed                                   3.74491
+stdout modem                                  3.74051
+stdout demand                                     0.2
+stdout c6                                     3.74051
+stdout c7                                     3.74051
+stdout c75                                    3.74051
+stdout c76                                    3.74051
+stdout vdemand#branch                               0
+stdout venable#branch                               0
+stdout vsupply#branch                            -0.2
+stdout No. of Data Rows : 26050

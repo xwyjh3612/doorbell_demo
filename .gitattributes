@@ -8,6 +8,12 @@ hardware/voice_mainboard_v6/**/*.pdf -text
 # PCB and report provenance includes byte-level hashes; keep native KiCad and export bytes.
 hardware/voice_mainboard_v7/** -text
 hardware/voice_mainboard_v8_a18/** -text
+# Keep original line endings in source extracts and byte-checked review logs.
+hardware/voice_mainboard_v7/sources/rgb-20261124/WS2812B-2020-V6.txt -whitespace
+hardware/voice_mainboard_v8_a18/prototype_review_20261127/verification/**/*.log -whitespace
+hardware/voice_mainboard_v8_a18/**/exports/model-inventory.json whitespace=cr-at-eol
+hardware/voice_mainboard_v8_a18/exports/design-comparison.json whitespace=cr-at-eol
+hardware/voice_mainboard_v8_a18/comparison_clean_4layer/exports/**/results.json whitespace=cr-at-eol
 hardware/voice_mainboard_v8_a18/power_relayout_candidate/exports/powerup-simulation-20261127/*.html -diff -whitespace
 hardware/voice_mainboard_v9_square109/** -text
 tests/at_recovery_batch_20261121.md text eol=lf

@@ -42,3 +42,28 @@ coverage_report/
 
 # KiCad saves personal view settings beside the board file.
 *.kicad_prl
+
+# Local CAD working copies and intermediate router results. Files already
+# versioned in these locations remain tracked as review snapshots.
+/hardware/voice_mainboard_v8_a18/history/
+/hardware/voice_mainboard_v8_a18/candidate_power_2layer/
+/hardware/voice_mainboard_v8_a18/closure_ground_trial/
+/hardware/voice_mainboard_v8_a18/closure-fixed-audio-*/
+/hardware/voice_mainboard_v8_a18/power-entry-final-review-*/
+/hardware/voice_mainboard_v8_a18/routing_candidate/
+/hardware/voice_mainboard_v8_a18/signal_relayout_candidate/
+/hardware/voice_mainboard_v8_a18/two_layer_work/
+/hardware/voice_mainboard_v8_a18/comparison_clean_2layer/
+/hardware/voice_mainboard_v8_a18/comparison_clean_4layer/**
+/hardware/voice_mainboard_v8_a18/power_relayout_candidate/iterations/
+/hardware/voice_mainboard_v8_a18/power_relayout_candidate/signals.dsn
+/hardware/voice_mainboard_v8_a18/power_relayout_candidate/signals.ses
+/hardware/voice_mainboard_v8_a18/power_relayout_candidate/exports/**
+/hardware/voice_mainboard_v8_a18/exports/**
+
+# Local supplier downloads and regenerated simulation logs. The files listed
+# in the versioned prototype review manifest are kept with that review.
+/hardware/voice_mainboard_v6/sources/selection-20261124/
+/hardware/voice_mainboard_v7/sources/rgb-20261124/pin-page.png
+/hardware/voice_mainboard_v7/**/charge-supply-audit/*.log
+/hardware/voice_mainboard_v8_a18/sources/
