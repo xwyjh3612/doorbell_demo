@@ -609,12 +609,16 @@ static int pc_start(webrtc_t *rtc, esp_peer_ice_server_cfg_t *server_info, int s
     }
     media_lib_event_group_create(&rtc->wait_event);
     if (rtc->wait_event == NULL) {
-        return ESP_PEER_ERR_NO_MEM;
+        goto no_memory;
     }
-    // Set running flag
+    // The worker may start immediately, but close must never wait for a
+    // worker that could not be created.
     rtc->running = true;
     media_lib_thread_handle_t thread;
-    media_lib_thread_create_from_scheduler(&thread, "pc_task", pc_task, rtc);
+    if (media_lib_thread_create_from_scheduler(&thread, "pc_task", pc_task, rtc) != 0) {
+        ESP_LOGE(TAG, "Cannot start peer worker; releasing partial connection");
+        goto no_memory;
+    }
     esp_capture_sink_cfg_t sink_cfg = {
         .audio_info = {
             .format_id = get_capture_audio_codec(peer_cfg.audio_info.codec),
@@ -642,6 +646,11 @@ static int pc_start(webrtc_t *rtc, esp_peer_ice_server_cfg_t *server_info, int s
     pc_apply_capture_pre_setting(rtc, WEBRTC_PRE_SETTING_MASK_ALL);
     esp_capture_sink_enable(rtc->capture_path, ESP_CAPTURE_RUN_MODE_ALWAYS);
     return ret;
+
+no_memory:
+    rtc->running = false;
+    pc_close(rtc);
+    return ESP_PEER_ERR_NO_MEM;
 }
 
 static int start_peer_connection(webrtc_t *rtc, esp_peer_signaling_ice_info_t *info)
