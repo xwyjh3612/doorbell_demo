@@ -24,6 +24,6 @@ if(CONFIG_VOICE_WIFI_TRANSPORT)
     # Wrap the actual native sockets used by the prebuilt Wi-Fi peer agent.
     target_sources(${COMPONENT_LIB} PRIVATE "voice_wifi_ice.cpp")
     target_link_libraries(${COMPONENT_LIB} INTERFACE
-        "-Wl,--wrap=udp_socket_recvfrom_nowait" "-Wl,--wrap=udp_socket_close"
-        "-Wl,-u,__wrap_udp_socket_recvfrom_nowait" "-Wl,-u,__wrap_udp_socket_close")
+        "-Wl,--wrap=udp_socket_recvfrom_nowait" "-Wl,--wrap=udp_socket_close" "-Wl,--wrap=udp_socket_sendto"
+        "-Wl,-u,__wrap_udp_socket_recvfrom_nowait" "-Wl,-u,__wrap_udp_socket_close" "-Wl,-u,__wrap_udp_socket_sendto")
 endif()

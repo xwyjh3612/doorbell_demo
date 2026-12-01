@@ -2,6 +2,9 @@
 #include "ice_udp_inbox.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lwip/sockets.h"
 
 #include <array>
 #include <cstring>
@@ -11,6 +14,7 @@ namespace {
 constexpr char tag[] = "WIFI_ICE";
 constexpr uint32_t grace_ms = 500;
 constexpr size_t wire_capacity = 1560;
+constexpr int turn_response_capacity = 1400;
 
 struct DeferredHello {
     udp_socket_t *socket = nullptr;
@@ -26,6 +30,15 @@ struct Confirmation {
     int size = 0;
 };
 
+struct TurnPermission {
+    udp_socket_t *socket = nullptr;
+    TaskHandle_t task = nullptr;
+    esp_peer_addr_t relay{};
+    std::array<uint8_t, 512> request{};
+    int size = 0;
+    uint32_t sent_at = 0;
+};
+
 // The intercom allows one active peer. Associate the window and each saved
 // datagram with its native socket, and clear them when the agent closes it.
 std::mutex guard;
@@ -35,6 +48,7 @@ uint32_t start_ms;
 std::array<Confirmation, 4> pending;
 size_t first, count;
 DeferredHello hello;
+TurnPermission permission;
 unsigned oversized_dropped;
 
 uint32_t now_ms() { return esp_timer_get_time() / 1000; }
@@ -42,6 +56,61 @@ uint32_t now_ms() { return esp_timer_get_time() / 1000; }
 
 extern "C" int __real_udp_socket_recvfrom_nowait(udp_socket_t *, esp_peer_addr_t *, uint8_t *, int, bool);
 extern "C" void __real_udp_socket_close(udp_socket_t *);
+extern "C" int __real_udp_socket_sendto(udp_socket_t *, esp_peer_addr_t *, const uint8_t *, int);
+
+extern "C" int __wrap_udp_socket_sendto(udp_socket_t *sock, esp_peer_addr_t *addr,
+                                      const uint8_t *buf, int size)
+{
+    const int sent = __real_udp_socket_sendto(sock, addr, buf, size);
+    if (!addr || !buf || size < 20 || sent != size || buf[0] != 0 || buf[1] != 8 ||
+        size_t(size) > permission.request.size() ||
+        IceUdpInbox::stun_type({reinterpret_cast<const char *>(buf), size_t(size)}) != 0x0008) return sent;
+    std::lock_guard<std::mutex> lock(guard);
+    permission.socket = sock;
+    permission.task = xTaskGetCurrentTaskHandle();
+    permission.relay = *addr;
+    permission.size = size;
+    permission.sent_at = now_ms();
+    memcpy(permission.request.data(), buf, size);
+    return sent;
+}
+
+namespace {
+// The vendor's synchronous CreatePermission path reads once and gives up on
+// UDP timeout. Retry the same transaction once. This never runs on media reads.
+[[gnu::noinline]] int recv_turn_response(udp_socket_t *sock, esp_peer_addr_t *from, uint8_t *wire)
+{
+    bool matching_call = false;
+    {
+        std::lock_guard<std::mutex> lock(guard);
+        matching_call = permission.socket == sock && permission.task == xTaskGetCurrentTaskHandle() &&
+                        permission.size && now_ms() - permission.sent_at <= 100;
+    }
+    const int first_read = __real_udp_socket_recvfrom_nowait(sock, from, wire, wire_capacity, false);
+    if (!matching_call) return first_read;
+    TurnPermission retry;
+    {
+        std::lock_guard<std::mutex> lock(guard);
+        if (permission.socket != sock || permission.task != xTaskGetCurrentTaskHandle()) return first_read;
+        if (first_read <= 0) retry = permission;
+        permission.size = 0;
+    }
+    if (!retry.size || __real_udp_socket_sendto(sock, &retry.relay, retry.request.data(), retry.size) != retry.size) {
+        return first_read;
+    }
+    const int result = __real_udp_socket_recvfrom_nowait(sock, from, wire, wire_capacity, false);
+    const auto type = result >= 20 && result <= turn_response_capacity
+        ? IceUdpInbox::stun_type({reinterpret_cast<const char *>(wire), size_t(result)}) : 0;
+    const bool matched = (type == 0x0108 || type == 0x0118) &&
+        from->family == retry.relay.family && from->port == retry.relay.port &&
+        (from->family == AF_INET ? memcmp(from->ipv4, retry.relay.ipv4, sizeof(from->ipv4)) == 0
+                                : memcmp(from->ipv6, retry.relay.ipv6, sizeof(from->ipv6)) == 0) &&
+        memcmp(wire + 8, retry.request.data() + 8, 12) == 0;
+    ESP_LOGI(tag, "TURN CreatePermission retry: %s", !matched ? "no matching response" :
+             (type == 0x0108 ? "permission granted" : "relay rejected request"));
+    return matched ? result : first_read;
+}
+} // namespace
 
 extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_addr_t *addr,
                                                 uint8_t *buf, int capacity, bool nowait)
@@ -81,7 +150,9 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
     std::array<uint8_t, wire_capacity> scratch;
     auto *wire = size_t(capacity) >= wire_capacity ? buf : scratch.data();
     esp_peer_addr_t from{};
-    const int n = __real_udp_socket_recvfrom_nowait(sock, &from, wire, wire_capacity, nowait || waiting);
+    const int n = !nowait && !waiting && capacity == turn_response_capacity
+        ? recv_turn_response(sock, &from, wire)
+        : __real_udp_socket_recvfrom_nowait(sock, &from, wire, wire_capacity, nowait || waiting);
     if (n <= 0) return waiting ? 0 : n;
     if (size_t(n) >= wire_capacity) return 0; // Can be a truncated datagram.
     if (addr) *addr = from;
@@ -93,7 +164,7 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
         return 0;
     }
     if (payload.size() > size_t(capacity)) {
-        if (n > 1400) {
+        if (n > turn_response_capacity) {
             std::lock_guard<std::mutex> lock(guard);
             hello.socket = sock;
             hello.from = from;
@@ -151,6 +222,7 @@ extern "C" void __wrap_udp_socket_close(udp_socket_t *sock)
             first = count = 0;
         }
         if (hello.socket == sock) hello.size = 0;
+        if (permission.socket == sock) permission = {};
     }
     __real_udp_socket_close(sock);
 }
