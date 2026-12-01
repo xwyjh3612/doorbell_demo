@@ -603,7 +603,7 @@ static int _render_write_audio(av_render_thread_res_t *res, av_render_audio_fram
         if (res->render->cfg.pause_on_first_frame) {
             res->paused = true;
         }
-        ESP_LOGI(TAG, "%s Auto pause audio first frame at %" PRIu32, res->name, audio_frame->pts);
+        ESP_LOGI(TAG, "%s Auto pause audio first frame at %" PRIu32, res->name ? res->name : "Audio", audio_frame->pts);
         res->render->a_render_res->audio_rendered = true;
     }
     if (res->paused) {
@@ -1002,7 +1002,10 @@ static int av_render_audio_frame_reached(av_render_audio_frame_t *frame, void *c
             ret = create_thread_res(&a_render->thread_res, "ARender", a_render_body, render->cfg.audio_render_fifo_size,
                                     A_RENDER_CLOSED_BITS);
             if (ret != 0) {
-                ESP_LOGE(TAG, "Fail to create audio render thread resource");
+                // The audio device is already open and this callback is running
+                // on the decoder. Release any partial FIFO and render inline.
+                destroy_thread_res(&a_render->thread_res);
+                ESP_LOGW(TAG, "Audio render worker unavailable; rendering on decoder task");
             } else {
                 a_render->a_render_in_sync = true;
             }
