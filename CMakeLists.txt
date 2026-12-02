@@ -15,6 +15,8 @@ list(APPEND EXTRA_COMPONENT_DIRS "./common")
 
 project(doorbell_demo)
 
+include(tools/cmake/esp_capture_afe_lifetime.cmake)
+
 if(CONFIG_VOICE_HELP_KEYWORD_PREVIEW)
     # Keep speech prompts out of the call AFE's default "model" partition.
     idf_component_get_property(sr_root espressif__esp-sr COMPONENT_DIR)
