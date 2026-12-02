@@ -48,6 +48,7 @@ function render(s){
     const number=(n,unit='')=>Number.isFinite(n)?`${n}${unit}`:'—';
     item(metrics,`采样于通话第 ${Math.round(latest.atMs/1000)} 秒`,`接收 ${number(latest.rx?.[0]?.n)} 包 · 发送 ${number(latest.tx?.[0]?.n)} 包 · 丢包 ${number(latest.rx?.[0]?.lost)}`);
     item(metrics,`缓冲 ${number(latest.browserBufferMs,' ms')} · 中继往返 ${number(Number.isFinite(latest.path?.rtt)?Math.round(latest.path.rtt*1000):null,' ms')}`,`DTLS ${latest.transport||'—'} · ICE ${latest.ice||'—'}`);
+    item(metrics,`设备收包延迟变化 ${number(latest.deviceDelayGrowthMs,' ms')}`,'与本次通话初始时间对比，未包含扬声器播放。');
   }else{metrics.textContent='等待长通话采样';}
   const issues=$('issues');issues.replaceChildren();
   for(const i of s.issues.slice(0,6))item(issues,`${i.scenario} · ${i.reason}`,`${clock(i.at)} · ${i.count} 次`);

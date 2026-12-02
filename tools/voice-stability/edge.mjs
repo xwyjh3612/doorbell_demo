@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {createSocket} from 'node:dgram';
+import {DeviceReceiveTrend} from './rtp-trend.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
@@ -109,7 +110,7 @@ const click=(c,id)=>c.page.locator('#'+id).click({timeout:2200});
 const incoming=c=>c.history.findLast(e=>e.dir==='in'&&e.type==='offer');
 const reject=(c,t,reason)=>c.history.find(e=>e.t>=t&&e.dir==='in'&&e.type==='reject'&&e.reason===reason);
 const dtlsOk=/reason=webrtc_connected/;
-const audio=/Send A:\d+ \[([1-9]\d*):[1-9]\d*\] Recv A:\d+ \[([1-9]\d*):[1-9]\d*\]/;
+const audio=/Send A:-?\d+ \[([1-9]\d*):[1-9]\d*\] Recv A:-?\d+ \[([1-9]\d*):[1-9]\d*\]/;
 const deviceAnswer=/reason=local_answer/;
 const offerCached=/Offer cached, waiting for user/;
 const firmwareFailure=/Brownout detector|rst:0x|Ringbuffer.*full|Error create task.*afe_open|VOICE_AFE: start result=-|Guru Meditation|Interrupt wdt timeout|PeerConnectionState: 8|DTLS: Server handshake return -0x7080|reason=webrtc_connect_failed|网络状态: 已断开|WIFI.*disconnect/i;
@@ -162,8 +163,9 @@ async function steadyCall(c,a){
  }else{await click(c,'btnCall');await waitOffer(a);await command('cmd answer');}
  const started=await linked(c,a), samples=[];
  report.current.samples=samples;
+ const deviceReceiveTrend=new DeviceReceiveTrend();
  let lastSerial=await mark(), previous, lastRx=0, lastTx=0, lastDevice=0;
- let lastBrowser=0, lastStats=0, highDelay=0;
+ let lastBrowser=0, lastStats=0, highDelay=0, growingDeviceDelay=0;
  for(;;){
   const elapsed=Date.now()-started;
   const [serialRead, browserRead]=await Promise.allSettled([since(lastSerial),evalPage(c,async()=>{
@@ -188,6 +190,8 @@ async function steadyCall(c,a){
   const point=browserRead.status==='fulfilled'?browserRead.value:{error:String(browserRead.reason).split('\n')[0]};
   const lastMedia=lines.findLast(l=>audio.test(l));
   if(lastMedia)lastDevice=elapsed;
+  point.deviceDelayGrowthMs=deviceReceiveTrend.observe(lastMedia);
+  growingDeviceDelay=point.deviceDelayGrowthMs>=1000 ? growingDeviceDelay+1 : 0;
   lastSerial=lines.at(-1)||lastSerial;
   if(point.state==='connected')lastBrowser=elapsed;
   if(point.rx?.length&&point.tx?.length){
@@ -215,6 +219,7 @@ async function steadyCall(c,a){
   assert(elapsed-lastRx<20000,'Edge 接收 RTP 连续 20 秒未增长');
   assert(elapsed-lastTx<20000,'Edge 发送 RTP 连续 20 秒未增长');
   assert(highDelay<3,'Edge 接收音频的缓冲延迟连续三次达到 1 秒');
+  assert(growingDeviceDelay<3,'ESP32 接收的媒体时间连续三次比通话时钟落后 1 秒');
   if(elapsed>=steadyMs && point.state==='connected' && point.rx?.length && point.tx?.length && lastRx>0 && lastTx>0 && lastDevice>0)break;
   assert(elapsed<steadyMs+20000,'计划挂断前未取得完整收发证据');
   await sleep(elapsed>=steadyMs?2000:Math.min(5000,steadyMs-elapsed));
