@@ -23,7 +23,8 @@ BRIDGE = 'http://127.0.0.1:18892/'
 POLL = 8
 MAX_GAP = 90
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
-BOOT = re.compile(r'Guru Meditation|Brownout detector|\brst:0x|Interrupt wdt timeout|Entering gdb stub')
+RESET_BANNER = re.compile(r'\brst:0x')
+CRASH = re.compile(r'Guru Meditation|Brownout detector|Interrupt wdt timeout|Entering gdb stub')
 FAULT = re.compile(r'Ringbuffer.*full|Cannot start peer worker|Failed to allocate memory|Error create task.*afe_open|VOICE_AFE: start result=-|网络状态: 已断开|wifi:state:.*-> init')
 
 
@@ -63,6 +64,10 @@ def concise(text):
     return re.sub(r'[\x00-\x1f\x7f]', ' ', str(text).split('\n')[0])[:240]
 
 
+def serial_fault(line, planned=False):
+    return CRASH.search(line) or FAULT.search(line) or (not planned and RESET_BANNER.search(line))
+
+
 def failure_reasons(report):
     for row in report.get('rounds', []):
         if not row.get('pass'):
@@ -70,7 +75,7 @@ def failure_reasons(report):
         for signal in row.get('firmware', []):
             # Recoverable handshake retries are diagnosed by the outcome and
             # RTP watchdog. Panics and audio buffer faults invalidate the run.
-            if BOOT.search(signal) or FAULT.search(signal):
+            if serial_fault(signal):
                 yield 'ESP32', concise(signal[27:])
     for key in ('runnerErrors', 'serviceOutages', 'idleEvents'):
         for item in report.get(key, []):
@@ -133,6 +138,7 @@ class Watch:
         self.firmware = args.firmware
         self.online = False
         self.maintenance = False
+        self.serial_paused = False
         self.outage = False
         if self.state.get('updated'):
             self.reset()
@@ -200,6 +206,10 @@ class Watch:
             self.enqueue(key, text)
 
     def poll_console(self, now):
+        # Maintenance is only safe to treat as planned after the caller exits.
+        planned = self.maintenance and not (self.proc or self.adopt or self.previous)
+        if planned and not self.serial_paused:
+            self.reset()
         try:
             with urlopen(BRIDGE, timeout=3) as response:
                 data = json.load(response)
@@ -212,19 +222,21 @@ class Watch:
                 if at <= self.serial_cursor:
                     continue
                 self.serial_cursor = at
-                if len(parts) > 1 and (BOOT.search(parts[1]) or FAULT.search(parts[1])):
+                if len(parts) > 1 and serial_fault(parts[1], planned):
                     self.reset()
                     self.issue('ESP32 串口', re.sub(r'^\w \(\d+\) ', '', parts[1]), self.report_path)
             self.online = bool(data.get('connected')) and now - self.serial_cursor < 30
         except (OSError, ValueError):
             self.online = False
-        if self.online:
+        if self.online or planned or self.serial_paused:
+            # Give the bridge the normal recovery window after maintenance.
             self.last_console = now
             self.outage = False
         elif now - self.last_console >= 30 and not self.outage:
             self.reset()
             self.issue('测试环境', 'COM13 连接或设备日志中断超过 30 秒', self.report_path)
             self.outage = True
+        self.serial_paused = planned
 
     def update_versions(self):
         image = self.home / 'firmware.sha256'

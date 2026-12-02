@@ -13,4 +13,4 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 给启动命令加 `--android-serial emulator-5560` 可启用 App 轮测。模拟器默认名为 `VoiceStability_API35`，可用 `--android-avd` 指定。先安装要测的 APK、配置测试设备和唯一客户端 ID，再在模拟器授予麦克风、通知和全屏来电权限。拨测复用 `tests/android/real-esp32-call-e2e.mjs`，结束后退出测试 App，避免接到下一批 Edge 的来电。
 
-需要上板验证固件修复时，先创建 `build/voice-stability/maintenance`，确认当前 Node 测试进程结束且设备空闲，然后刷机。把实际刷入镜像的 SHA-256 写入 `build/voice-stability/firmware.sha256`，确认串口桥和设备上线后移除 `maintenance`。只改网页时走网页回归和发布即可。每次修复单独提交 Git。要停止监督程序，在同一目录创建 `stop`；当前批次退出后监督程序随之退出。删除 `stop` 后可重新启动，连续时间会从头计算。
+需要上板验证固件修复时，先创建 `build/voice-stability/maintenance`，确认当前 Node 测试进程结束且设备空闲，然后刷机。拨测退出后，计划内的串口断开和普通启动日志不会触发故障告警，维护也不计入连续正常时间。崩溃和欠压仍会记录；移除标记后，若串口仍未恢复，重新按 30 秒窗口告警。把实际刷入镜像的 SHA-256 写入 `build/voice-stability/firmware.sha256`，确认串口桥和设备上线后移除 `maintenance`。只改网页时走网页回归和发布即可。每次修复单独提交 Git。要停止监督程序，在同一目录创建 `stop`；当前批次退出后监督程序随之退出。删除 `stop` 后可重新启动，连续时间会从头计算。
