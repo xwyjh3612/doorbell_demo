@@ -47,31 +47,62 @@ bool available()
 }
 bool idle() { return available() && !tone.load(); }
 
-// ESP-SR's model loader shares a single global mapping with the call AFE.
-// Only keep this recognizer/model/mic open while we hold the idle lease.
+// The call AFE can use ESP-SR's single global mapping when a "model"
+// partition exists. In that layout release the recognizer before each call.
+// Without that partition the recognizer can retain its own model in idle RAM.
 struct Session {
     srmodel_list_t *models = nullptr;
     const esp_mn_iface_t *mn = nullptr;
     model_iface_data_t *model = nullptr;
     esp_codec_dev_handle_t mic = nullptr;
     bool mic_open = false;
+    bool configured = false;
+    bool confirm_vocabulary = false;
     ~Session()
     {
-        if (mic_open) (void)esp_codec_dev_close(mic);
+        reset();
+    }
+
+    void close_mic()
+    {
+        if (mic_open) {
+            (void)esp_codec_dev_close(mic);
+            mic_open = false;
+        }
+    }
+
+    void reset()
+    {
+        close_mic();
         if (model) mn->destroy(model);
         if (models) esp_srmodel_deinit(models);
+        model = nullptr;
+        models = nullptr;
+        mn = nullptr;
+        pcm.reset();
+        configured = false;
     }
 
     bool setup(bool confirm)
     {
-        models = esp_srmodel_init(ModelPartition);
-        if (!models) return false;
-        char *name = esp_srmodel_filter(models, ESP_MN_PREFIX, ESP_MN_CHINESE);
-        if (!name) return false;
-        mn = esp_mn_handle_from_name(name);
-        if (!mn || !available()) return false;
-        model = mn->create(name, 5000);
-        if (!model || !available() || mn->get_samp_rate(model) != SampleRate) return false;
+        if (!model) {
+            models = esp_srmodel_init(ModelPartition);
+            if (!models) return false;
+            char *name = esp_srmodel_filter(models, ESP_MN_PREFIX, ESP_MN_CHINESE);
+            if (!name) return false;
+            mn = esp_mn_handle_from_name(name);
+            if (!mn || !available()) return false;
+            model = mn->create(name, 5000);
+            if (!model || mn->get_samp_rate(model) != SampleRate) return false;
+            const int samples = mn->get_samp_chunksize(model);
+            if (samples <= 0 || samples > 2048) return false;
+            pcm.reset(new (std::nothrow) int16_t[samples]);
+            if (!pcm) return false;
+            chunk_bytes = samples * sizeof(int16_t);
+        }
+        if (!available()) return false;
+        if (configured && confirm_vocabulary == confirm) return true;
+        configured = false;
         // MultiNet 7 owns its command list; replace only the command entries.
         // Keep short confirmation words out of the initial vocabulary.
         if (esp_mn_commands_clear() != ESP_OK) return false;
@@ -82,12 +113,8 @@ struct Session {
         } else if (esp_mn_commands_add(Wake, "jiu ming jiu ming") != ESP_OK) return false;
         auto *errors = esp_mn_commands_update();
         if ((errors && errors->num) || !available()) return false;
-
-        int samples = mn->get_samp_chunksize(model);
-        if (samples <= 0 || samples > 2048) return false;
-        pcm.reset(new (std::nothrow) int16_t[samples]);
-        if (!pcm) return false;
-        chunk_bytes = samples * sizeof(int16_t);
+        confirm_vocabulary = confirm;
+        configured = true;
         return true;
     }
 
@@ -115,12 +142,11 @@ struct Detection {
     bool fault = false;
 };
 
-Detection listen(bool confirming, int64_t prompt_deadline = 0)
+Detection listen(Session &s, bool retain_model, bool confirming, int64_t prompt_deadline = 0)
 {
     if (!available() || xSemaphoreTake(mic_gate, 0) != pdTRUE) return {};
     Detection result;
     {
-        Session s;
         if (available() && s.setup(confirming)) {
             if (confirming) {
                 // Load the confirmation model during playback, but don't sample
@@ -137,6 +163,7 @@ Detection listen(bool confirming, int64_t prompt_deadline = 0)
             const bool can_listen = idle() && (!confirming ||
                 (prompt.load() == Prompt::Played && now_ms() < prompt_deadline));
             if (can_listen && s.open_mic()) {
+                s.mn->clean(s.model);
                 listening.store(true);
                 if (confirming) {
                     phase.store(Phase::Confirm);
@@ -171,6 +198,10 @@ Detection listen(bool confirming, int64_t prompt_deadline = 0)
             result.fault = true;
         }
     }
+    s.close_mic();
+    if (!retain_model || !s.configured || result.fault) {
+        s.reset();
+    }
     xSemaphoreGive(mic_gate);
     return result;
 }
@@ -178,10 +209,13 @@ Detection listen(bool confirming, int64_t prompt_deadline = 0)
 void recognition_task(void *)
 {
     ESP_LOGI(TAG, "Listening locally for 救命救命 (log-only until armed)");
+    const bool retain_model = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+        ESP_PARTITION_SUBTYPE_ANY, "model") == nullptr;
+    Session session;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(600));
         if (!idle()) continue;
-        const auto wake = listen(false);
+        const auto wake = listen(session, retain_model, false);
         if (wake.fault) {
             ESP_LOGW(TAG, "Recognition unavailable; retrying in 5s. Normal calls remain available.");
             vTaskDelay(pdMS_TO_TICKS(5000));
@@ -210,7 +244,7 @@ void recognition_task(void *)
             continue;
         }
 
-        const auto reply = listen(true, prompt_deadline);
+        const auto reply = listen(session, retain_model, true, prompt_deadline);
         phase.store(Phase::Idle);
         if (reply.command != Help && reply.command != Confirm) {
             ESP_LOGI(TAG, "No call queued: %s", reply.command == Cancel ? "cancelled by voice" :
