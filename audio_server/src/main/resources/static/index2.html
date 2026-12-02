@@ -169,6 +169,7 @@
   let activeCallId = null;
   let connectTimer = null;
   let callOperation = null;
+  let pendingClaim = null;
   let callStartedAt = null;
   let callDurationTimer = null;
   let mediaTestRun = null;
@@ -300,8 +301,9 @@
         target: message.target || document.getElementById('targetDeviceId').value,
         valid: true // ESP32要求的valid字段
       };
-      if (activeCallId && ['offer', 'answer', 'candidate', 'reject', 'bye'].includes(message.type)) {
-        esp32Msg.callId = activeCallId;
+      const callId = message.callId || activeCallId;
+      if (callId && ['offer', 'answer', 'candidate', 'reject', 'bye', 'claim'].includes(message.type)) {
+        esp32Msg.callId = callId;
       }
 
       // 根据消息类型添加对应字段
@@ -312,8 +314,10 @@
 
       ws.send(JSON.stringify(esp32Msg));
       log('signal', `发送信令 [${esp32Msg.type}]${esp32Msg.target ? ' · ' + esp32Msg.target : ''}`);
+      return true;
     } else {
       log('error', 'WebSocket 未连接，无法发送信令');
+      return false;
     }
   }
 
@@ -355,6 +359,10 @@
 
       case 'answer':
         handleAnswer(message);
+        break;
+
+      case 'claim_granted':
+        handleClaimGranted(message);
         break;
 
       case 'candidate':
@@ -470,29 +478,38 @@
     playRingtone();
   }
 
-  // 回复振铃：仅发送ACCEPT_CALL自定义信令
   function answerRing() {
-    console.log('开始接听：建立通话并回复answer');
-
-    // 需要有 incomingOffer 才能接听
-    if (!incomingOffer) {
-      log('error', '没有待处理的通话请求');
-      return;
-    }
-
-    // 直接建立通话并发送 answer
-    log('success', `开始建立通话，回复 answer 给 ${incomingOffer.from}`);
-    activePeer = incomingOffer.from;
+    if (currentCallState !== 'ringing' || !incomingOffer) return;
+    const offer = incomingOffer;
+    const callId = activeCallId;
+    activePeer = offer.from;
     updateCallStatus('calling', '正在接听...');
-
-    // 建立通话（会自动发送 answer）
-    callOperation = new AbortController();
-    processOfferAutomatically(incomingOffer, callOperation.signal);
-
-    // 禁用接听/拒接，保留挂断按钮
     document.getElementById('btnAnswer').disabled = true;
     document.getElementById('btnReject').disabled = true;
     document.getElementById('btnHangup').disabled = false;
+
+    const {signal} = callOperation = new AbortController();
+    if (!callId) {
+      void processOfferAutomatically(offer, signal);
+      return;
+    }
+    // Claim the routed call before opening a microphone or creating an answer.
+    // Only the selected endpoint receives permission to start media setup.
+    const claim = {callId, offer, signal, timer: setTimeout(() => {
+      if (pendingClaim !== claim) return;
+      sendSignaling({type: 'bye', target: offer.from, callId});
+      closeCall('接听确认超时，请重试');
+    }, 5000)};
+    pendingClaim = claim;
+    if (!sendSignaling({type: 'claim', target: offer.from, callId})) closeCall('服务器已断开');
+  }
+
+  function handleClaimGranted(message) {
+    const claim = pendingClaim;
+    if (!claim || claim.signal.aborted || message.callId !== claim.callId || !matchesCall(message)) return;
+    clearTimeout(claim.timer);
+    pendingClaim = null;
+    void processOfferAutomatically(claim.offer, claim.signal);
   }
 
   // 拒接振铃：仅发送REJECT_CALL自定义信令
@@ -802,6 +819,8 @@
 
   // 关闭通话清理资源
   function closeCall(message) {
+    clearTimeout(pendingClaim?.timer);
+    pendingClaim = null;
     callOperation?.abort();
     callOperation = null;
     clearTimeout(connectTimer);
@@ -1025,7 +1044,7 @@
   function handleReject(message) {
     if (!matchesCall(message)) return;
     log('warn', '收到对方拒接信令');
-    const reason = {busy:'设备占线，请稍后再试', offline:'设备未在线', answered_elsewhere:'来电已在其他设备接听', crossed:'双方同时呼叫，请重拨'}[message.data];
+    const reason = {busy:'设备占线，请稍后再试', offline:'设备未在线', answered_elsewhere:message.answeredBy ? `已由「${message.answeredBy}」接听` : '来电已在其他设备接听', crossed:'双方同时呼叫，请重拨'}[message.data];
     closeCall(reason || '对方拒接');
   }
 
