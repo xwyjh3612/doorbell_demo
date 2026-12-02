@@ -1,6 +1,6 @@
 #include "ml307_udp_socket.h"
 #include "ice_udp_inbox.h"
-#include "turn_channel_renewal.h"
+#include "turn_channel_retry.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -45,7 +45,7 @@ struct TurnChannel {
     esp_peer_addr_t relay{};
     std::array<uint8_t, 512> request{};
     int size = 0;
-    TurnChannelRenewal renewal;
+    TurnChannelRetry retry;
 };
 
 // The intercom allows one active peer. Associate the window and each saved
@@ -87,7 +87,7 @@ extern "C" int __wrap_udp_socket_sendto(udp_socket_t *sock, esp_peer_addr_t *add
         channel.socket = sock;
         channel.relay = *addr;
         channel.size = size;
-        channel.renewal.sent(now_ms());
+        channel.retry.sent(now_ms());
         memcpy(channel.request.data(), buf, size);
     }
     const int sent = __real_udp_socket_sendto(sock, addr, buf, size);
@@ -143,9 +143,9 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
     bool waiting = false;
     {
         std::lock_guard<std::mutex> lock(guard);
-        if (channel.socket == sock && channel.size && channel.renewal.retry_due(now_ms())) {
+        if (channel.socket == sock && channel.size && channel.retry.retry_due(now_ms())) {
             const int sent = __real_udp_socket_sendto(sock, &channel.relay, channel.request.data(), channel.size);
-            ESP_LOGI(tag, "TURN ChannelBind renewal retry: %s", sent == channel.size ? "sent" : "send failed");
+            ESP_LOGI(tag, "TURN ChannelBind retry: %s", sent == channel.size ? "sent" : "send failed");
         }
         if (owner == sock && count) {
             waiting = !peer_replied && now_ms() - start_ms < grace_ms;
@@ -212,7 +212,7 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
         std::lock_guard<std::mutex> lock(guard);
         if (channel.socket == sock && channel.size && same_endpoint(channel.relay, from) &&
             memcmp(buf + 8, channel.request.data() + 8, 12) == 0) {
-            channel.renewal.response(type == 0x0109);
+            channel.retry.response();
             channel.size = 0;
         }
     }
