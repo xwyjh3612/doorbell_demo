@@ -4,6 +4,7 @@ import {existsSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {createSocket} from 'node:dgram';
 import {DeviceReceiveTrend} from './rtp-trend.mjs';
+import {bounded,recoverPage} from './browser-health.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
@@ -21,10 +22,6 @@ const edgeOnly=process.env.VOICE_TEST_EDGE_ONLY==='1';
 const stopOnPanic=process.env.VOICE_TEST_STOP_ON_PANIC==='1';
 if (process.env.VOICE_TEST_FIRMWARE) report.firmwareSha256=process.env.VOICE_TEST_FIRMWARE;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-function bounded(operation,label,ms=3500){
- let timer;
- return Promise.race([operation,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label)),ms);})]).finally(()=>clearTimeout(timer));
-}
 const evalPage=(c,fn)=>bounded(c.page.evaluate(fn),`${c.name} 页面没有在时限内回应`);
 let traceSocket, traceUp, tracePort;
 if(process.env.VOICE_TEST_TRACE_RTP==='1'){
@@ -57,8 +54,15 @@ const ff=edgeOnly?edge:await firefox.launch({headless:true,firefoxUserPrefs:{'me
 const clients=[];
 const state=c=>evalPage(c,()=>({status:document.querySelector('#callStatus').textContent,peer:pc?.connectionState??'none',ice:pc?.iceConnectionState??'none',answer:!document.querySelector('#btnAnswer').disabled,hangup:!document.querySelector('#btnHangup').disabled}));
 async function add(browser,name){
+ const c={browser,name};
+ await openPage(c);
+ clients.push(c);
+ return c;
+}
+async function openPage(c){
+ const {browser,name}=c;
  const context=await browser.newContext();const page=await context.newPage();const history=[],errors=[];
- const c={context,page,history,errors,name};clients.push(c);
+ Object.assign(c,{context,page,history,errors,captureOffer:false,releaseOffer:null,injectBundle:false,injectedBundle:false});
  await page.addInitScript(()=>{
   window.__voiceLifecycle=[];
   for(const type of ['visibilitychange','freeze','resume','pagehide','pageshow']){
@@ -104,7 +108,6 @@ async function add(browser,name){
   await route.fulfill({body:tracePort?source.replace('turn:voice.2811.top:3478?transport=udp',`turn:127.0.0.1:${tracePort}?transport=udp`):source,contentType:'text/html;charset=utf-8'});
  });
  await page.goto(url);await page.waitForFunction(()=>registered&&ws?.readyState===WebSocket.OPEN,{},{timeout:10000});
- return c;
 }
 const click=(c,id)=>c.page.locator('#'+id).click({timeout:2200});
 const incoming=c=>c.history.findLast(e=>e.dir==='in'&&e.type==='offer');
@@ -421,24 +424,33 @@ try {
    try{const newer=await since(anchor);anchor=newer.at(-1)||anchor;if(absent){report.idleEvents??=[];report.idleEvents.push({at:new Date().toISOString(),kind:'console-restored'});await save();}absent=false;const text=newer.filter(l=>/Guru Meditation|Brownout detector|rst:0x|wifi:state:.*-> init|VOICE_AFE: Reserved/.test(l));if(text.length){report.idleEvents??=[];report.idleEvents.push(...text.map(line=>({at:line.slice(0,26),kind:'device-event',detail:line.slice(27,240)})));await save();}}catch{if(!absent){absent=true;report.idleEvents??=[];report.idleEvents.push({at:new Date().toISOString(),kind:'console-unavailable'});await save();}}
   }
  }
- const active=()=>Date.now()+35000<deadline && !(stopFile&&existsSync(stopFile));
- const attempt=async(name,fn)=>{
+ const active=(reserveMs=35000)=>Date.now()+reserveMs<deadline && !(stopFile&&existsSync(stopFile));
+ const attempt=async(name,fn,reserveMs)=>{
+  for(const c of clients){
+   await recoverPage(c,openPage,async event=>{
+    (report.runnerErrors??=[]).push({...event,scenario:name,detail:event.reason,
+     reason:`${event.endpoint} 拨测页面失去响应；${event.recovered?'独立会话已重建':'会话重建失败'}`});
+    await save();
+   });
+   if(!active(reserveMs))return false;
+  }
   try{await run(`${++i}. ${name}`,fn);}
   catch(error){report.runnerErrors??=[];report.runnerErrors.push({at:new Date().toISOString(),scenario:name,reason:error.message.split('\n')[0]});delete report.current;await save();await idleFor(20000);}
+  return true;
  };
  const targetShort=Number(process.env.VOICE_TEST_ROUNDS||100);
  const testLong=async(deviceCalls)=>{
   if(!active()||!await requireOnline()||deadline-Date.now()<longDuration+45000)return false;
   steadyMs=longDuration;
   process.env.VOICE_TEST_DEVICE_CALLS=deviceCalls?'1':'0';
-  await attempt(`${deviceCalls?'设备呼出':'Edge 呼入'} ${longDuration/60000} 分钟`,a=>steadyCall(e,a));
-  return true;
+  return attempt(`${deviceCalls?'设备呼出':'Edge 呼入'} ${longDuration/60000} 分钟`,a=>steadyCall(e,a),longDuration+45000);
  };
  let shortDone=0,longDone=0;
  while(shortDone<targetShort && active()){
   if(!await requireOnline())break;
   const [name,fn]=regular[shortDone%regular.length];
-  await attempt(name,fn);shortDone++;
+  if(!await attempt(name,fn))break;
+  shortDone++;
   if(oneLong){
    if(shortDone===Math.min(8,targetShort) && await testLong(oneLong==='device'))longDone++;
   }else{
