@@ -5,6 +5,7 @@
 <title>语音对讲 · 稳定性测试</title>
 <style>
 :root{font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#e1e8f2;background:#0c1220;color-scheme:dark;--muted:#a7b8cf;--line:#2b3b54;--accent:#8fc4ff;--green:#83e5b1;--alert:#ffa6aa}*{box-sizing:border-box}body{margin:0}main{padding:0 0 20px}header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}h1{margin:0;font-size:20px}h2{font-size:17px;margin:0 0 12px}p{margin:0}.muted,small,th{color:var(--muted)}.tag{display:inline-block;border-radius:50px;padding:4px 12px;background:#193454;color:#a8d3ff;font-weight:650}.ok{color:var(--green)}.bad{color:var(--alert)}.hero{background:#102d54;color:#f8fbff;border-radius:14px;padding:20px;margin-bottom:14px;display:grid;gap:14px}.hero small{color:#bfd4ee}.hero .deck{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px}.hero strong{font-size:27px;font-variant-numeric:tabular-nums}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:14px}.card,section{padding:17px 20px;border:1px solid var(--line);background:#141d2c;border-radius:12px}.card strong{display:block;font-size:21px;overflow-wrap:anywhere}.card small{display:block;margin-bottom:3px}section{margin-bottom:14px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}.rows{display:grid;gap:7px}.item{border-top:1px solid var(--line);padding:9px 0}.item:first-child{border:0}.item span{display:block;overflow-wrap:anywhere}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}th,td{padding:7px 10px;border-bottom:1px solid var(--line)}tr:last-child td{border-bottom:0}progress{width:100%;height:12px;border:0;border-radius:20px;overflow:hidden;background:#294b76}progress::-webkit-progress-bar{background:#294b76}progress::-webkit-progress-value{background:#72d4c0;border-radius:10px}a{color:var(--accent)}details{color:var(--muted);overflow-wrap:anywhere}footer{display:flex;justify-content:space-between;flex-wrap:wrap;gap:5px}#offline[hidden]{display:none}#offline{background:#fff2d7;color:#734e07;border-radius:10px;padding:12px;margin:0 0 14px}@media(max-width:740px){.pair{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}.card,section{padding:13px}}
+.failure{margin:0;border-top:1px solid var(--line);padding:10px 0}.failure:first-child{border:0}.failure summary{cursor:pointer;color:#ffd1d4}.failure summary small{display:block;padding-left:15px}.failure-body{margin-top:8px}.failure pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0c1220;border:1px solid var(--line);border-radius:8px;padding:9px;margin:8px 0;max-height:240px;overflow:auto;font-size:12px;line-height:1.5}.failure h3{font-size:14px;margin:8px 0 3px}.failure article+article{border-top:1px solid var(--line);margin-top:14px}.failure-body p{font-size:13px}
 </style>
 <main>
   <header><h1>稳定性测试进度</h1><span id="online" class="tag">连接中</span></header>
@@ -22,7 +23,7 @@
   </div>
   <div class="pair">
     <section><h2>长通话指标</h2><div id="metrics" class="rows">等待长通话采样</div><small>缓冲延迟和中继往返时间用于定位问题，不等于端到端听感延迟。</small></section>
-    <section><h2>近期异常</h2><div id="issues" class="rows muted">—</div></section>
+    <section><h2>失败样例</h2><div id="issues" class="rows muted">—</div></section>
   </div>
   <section><h2>每小时检查</h2><div class="scroll"><table><thead><tr><th>时间</th><th>阶段</th><th>通过 / 失败</th><th>串口</th><th>新异常</th><th>连续已验证</th></tr></thead><tbody id="hours"></tbody></table></div><p id="empty" class="muted">等待第一次整小时检查。</p></section>
   <section><h2>客户端与测试范围</h2><p id="clients" class="muted">正在读取客户端进度</p><p>Edge：抢接、同时呼入、插呼、拒接、取消、互拨后重拨和双向长通话。Android App：呼入呼出、拒接后重拨、和 Edge 抢接、后台通知接听、锁屏接听和双向长通话。本页连接 Wi-Fi 实机。</p></section>
@@ -36,6 +37,57 @@ const clock=at=>at?new Date(at).toLocaleString('zh-CN',{month:'2-digit',day:'2-d
 const hours=n=>`${(n/3600).toFixed(2)} 小时`;
 const put=(id,text)=>$(id).textContent=text;
 function item(container,title,detail){const row=document.createElement('div');row.className='item';const head=document.createElement('span'),foot=document.createElement('small');head.textContent=title;foot.textContent=detail;row.append(head,foot);container.append(row);}
+function addText(parent,tag,text){const node=document.createElement(tag);node.textContent=text;parent.append(node);return node;}
+const seconds=ms=>`${(ms/1000).toFixed(1)} 秒`;
+async function showFailure(issue, body){
+  if(body.dataset.loaded)return;
+  body.dataset.loaded='true';body.textContent='正在读取失败记录…';
+  try{
+    const r=await fetch('/api/stability/failure?key='+encodeURIComponent(issue.key),{signal:AbortSignal.timeout(4000)});
+    if(!r.ok)throw Error(r.status);
+    const data=await r.json();body.replaceChildren();
+    addText(body,'p',`测试批次：${data.batch||'未关联批次'}`);
+    if(!data.examples.length)addText(body,'p','这条是设备、连接或测试环境的异常，未关联到具体通话用例。');
+    for(const example of data.examples){
+      const row=document.createElement('article');body.append(row);
+      addText(row,'h3',example.name);
+      const times=[`用例开始 ${clock(example.started_at)}`];
+      if(Number.isFinite(example.duration_ms))times.push(`运行 ${seconds(example.duration_ms)}`);
+      for(const [key,label] of [['ring','呼叫'],['answered','接听'],['connected','接通'],['closed','结束']]){
+        if(example.device_times[key])times.push(`${label} ${clock(example.device_times[key])}`);
+      }
+      addText(row,'p',times.join(' · '));
+      if(example.samples.length){
+        addText(row,'h3','失败前的收发采样');
+        addText(row,'pre',example.samples.map(point=>{
+          const metric=[`第 ${seconds(point.atMs)}`,`音频收 ${point.rx?.[0]?.n??'—'} / 发 ${point.tx?.[0]?.n??'—'} 包`];
+          if(Number.isFinite(point.rxAgeMs))metric.push(`接收未增长 ${seconds(point.rxAgeMs)}`);
+          if(point.transportCounters)metric.push(`底层传输收 ${point.transportCounters.rx??'—'} 包`);
+          if(point.ice||point.transport)metric.push(`ICE ${point.ice||'—'} / DTLS ${point.transport||'—'}`);
+          return metric.join(' · ');
+        }).join('\n'));
+      }
+      if(example.evidence.length){addText(row,'h3','设备关键日志');addText(row,'pre',example.evidence.join('\n'));}
+    }
+  }catch{delete body.dataset.loaded;body.textContent='暂时无法读取详情，重新展开可重试。';}
+}
+let issueSignature;
+function renderIssues(items){
+  const container=$('issues'), signature=JSON.stringify(items);
+  if(signature===issueSignature)return;
+  issueSignature=signature;
+  const open=new Set([...container.querySelectorAll('details[open]')].map(d=>d.dataset.key));
+  container.replaceChildren();
+  for(const issue of items){
+    const detail=document.createElement('details');detail.className='failure';detail.dataset.key=issue.key;
+    const summary=addText(detail,'summary',`${issue.scenario} · ${issue.reason}`);
+    addText(summary,'small',`${clock(issue.at)} · ${issue.count} 次 · 展开详情`);
+    const body=addText(detail,'div','');body.className='failure-body';
+    detail.addEventListener('toggle',()=>{if(detail.open)showFailure(issue,body);});
+    detail.open=open.has(issue.key);container.append(detail);
+  }
+  if(!items.length)container.textContent='暂无失败记录';
+}
 function render(s){
   put('online',s.online?'串口在线':'串口无数据');$('online').className='tag '+(s.online?'ok':'bad');
   put('mode',labels[s.mode]||s.mode);put('verified',`${hours(s.verified)} / ${s.target/3600} 小时`);
@@ -48,14 +100,12 @@ function render(s){
   const metrics=$('metrics');metrics.replaceChildren();const latest=s.sample;
   if(latest){
     const number=(n,unit='')=>Number.isFinite(n)?`${n}${unit}`:'—';
-    const fromApp=s.client==='android';
-    item(metrics,`采样于通话第 ${Math.round(latest.atMs/1000)} 秒`,`${fromApp?'ESP32 当期':'Edge 累计'}接收 ${number(latest.rx?.[0]?.n)} 包 · 发送 ${number(latest.tx?.[0]?.n)} 包`);
+    const fromApp=(s.client||s.activity?.client)==='android';
+    item(metrics,`${s.activity?.has_samples?'当前通话':'最近通话'} · 第 ${Math.round(latest.atMs/1000)} 秒`,`${fromApp?'ESP32 当期':'Edge 累计'}接收 ${number(latest.rx?.[0]?.n)} 包 · 发送 ${number(latest.tx?.[0]?.n)} 包`);
     if(!fromApp)item(metrics,`缓冲 ${number(latest.browserBufferMs,' ms')} · 中继往返 ${number(Number.isFinite(latest.path?.rtt)?Math.round(latest.path.rtt*1000):null,' ms')}`,`DTLS ${latest.transport||'—'} · ICE ${latest.ice||'—'} · 丢包 ${number(latest.rx?.[0]?.lost)}`);
     item(metrics,`设备收包延迟变化 ${number(latest.deviceDelayGrowthMs,' ms')}`,'与本次通话初始时间对比，未包含扬声器播放。');
   }else{metrics.textContent='等待长通话采样';}
-  const issues=$('issues');issues.replaceChildren();
-  for(const i of s.issues.slice(0,6))item(issues,`${i.scenario} · ${i.reason}`,`${clock(i.at)} · ${i.count} 次`);
-  if(!s.issues.length)issues.textContent='暂无异常记录';
+  renderIssues(s.issues);
   $('hours').replaceChildren();$('empty').hidden=s.checks.length>0;
   for(const h of s.checks){const tr=document.createElement('tr');for(const val of [clock(h.at),labels[h.mode],`${h.passed} / ${h.failed}`,h.online?'在线':'离线',h.new_issues,hours(h.verified)]){const td=document.createElement('td');td.textContent=val;tr.append(td);} $('hours').append(tr);}
   put('versions',`固件 ${s.firmware||'—'} ｜ 网页 ${s.web||'—'} ｜ Codex 队列 ${s.queue_enabled?(s.queue[0]?.status||'等待异常'):'未启用'}`);

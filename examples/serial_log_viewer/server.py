@@ -389,15 +389,61 @@ class LogReader:
             self.close()
 
 
+class StabilityHistory:
+    def __init__(self, reports):
+        self.reports = reports
+        self.folder = reports.build / "voice-stability"
+
+    def status(self):
+        report = self.reports.read_json
+        with self.reports.lock:
+            snapshot = report(self.folder / "dashboard.json")
+            if not snapshot:
+                return None
+            state = report(self.folder / "state.json")
+            batch = report(state["report"]) if state.get("report") else {}
+        active = batch.get("current") or {}
+        same_case = bool(active) and active.get("name") == snapshot.get("active")
+        return {**snapshot, "activity": {
+            "started_at": active.get("start") if same_case else None,
+            "client": batch.get("client", "edge") if batch else None,
+            "has_samples": same_case and bool(active.get("samples")),
+        }}
+
+    def failure(self, key):
+        with self.reports.lock:
+            snapshot = self.reports.read_json(self.folder / "dashboard.json")
+            issue = next((item for item in snapshot.get("issues", []) if item["key"] == key), None)
+            if not issue:
+                return None
+            source = Path(issue["report"]) if issue.get("report") else None
+            report = self.reports.read_json(source) if source else {}
+        examples = []
+        for row in reversed(report.get("rounds", [])):
+            if row.get("pass") is not False or row["name"].split(". ", 1)[-1] != issue["scenario"]:
+                continue
+            if str(row.get("reason", "")).split("\n", 1)[0].strip() != issue["reason"]:
+                continue
+            samples = [{k: point[k] for k in ("atMs", "rx", "tx", "ice", "transport", "rxAgeMs", "transportCounters") if k in point}
+                       for point in (row.get("samples") or [])[-6:]]
+            examples.append(dict(name=row["name"], started_at=row.get("start"), duration_ms=row.get("durationMs"),
+                                 device_times=row.get("deviceTimes", {}), samples=samples,
+                                 evidence=(row.get("serialEvidence") or row.get("firmware") or [])[-24:]))
+            if len(examples) == 8:
+                break
+        return {"issue": issue, "examples": examples, "batch": source.parent.name if source else None,
+                "client": report.get("client", "edge") if report else None}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--http-port", type=int, default=18891)
     args = parser.parse_args()
     reader = LogReader()
     calls = CallHistory()
+    stability = StabilityHistory(calls)
     page = Path(__file__).with_name("index.html")
     stability_page = page.with_name("stability.html")
-    stability_snapshot = BUILD / "voice-stability" / "dashboard.json"
 
     class Handler(BaseHTTPRequestHandler):
         def local_request(self):
@@ -428,12 +474,17 @@ def main():
             elif parsed.path == "/stability-panel":
                 self.respond(stability_page.read_bytes(), "text/html; charset=utf-8")
             elif parsed.path == "/api/stability":
-                try:
-                    data = stability_snapshot.read_bytes()
-                except OSError:
+                data = stability.status()
+                if data is None:
                     self.send_error(503, "Stability status unavailable")
                 else:
                     self.respond(data)
+            elif parsed.path == "/api/stability/failure":
+                detail = stability.failure(query.get("key", [None])[0])
+                if detail is None:
+                    self.send_error(404)
+                else:
+                    self.respond(detail)
             elif parsed.path == "/api/state":
                 try:
                     self.respond(reader.snapshot(int(query.get("after", [0])[0]), int(query.get("epoch", [-1])[0])))
