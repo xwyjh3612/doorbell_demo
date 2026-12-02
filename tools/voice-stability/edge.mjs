@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {createSocket} from 'node:dgram';
 import {DeviceReceiveTrend} from './rtp-trend.mjs';
 import {bounded,recoverPage} from './browser-health.mjs';
+import {writeReport} from './report-file.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
@@ -282,10 +283,7 @@ async function single(c,a){
  await until(async()=> (await since(a)).some(l=>deviceAnswer.test(l)), '设备未执行接听');
  return hold(c,a,await linked(c,a));
 }
-async function save(){
- await fs.writeFile(path+'.next',JSON.stringify(report,null,2));
- await fs.rename(path+'.next',path);
-}
+const save=()=>writeReport(path,report);
 try {
  assert((await fs.readFile('build/esp32-real-call-live.log','utf8')).slice(-4000000).includes('Test playback muted'),'未确认设备使用静音测试固件');
  const e=await add(edge,'Edge-A'), f=await add(ff,edgeOnly?'Edge-B':'Firefox-B'), g=await add(ff,edgeOnly?'Edge-C':'Firefox-C');
