@@ -22,6 +22,8 @@
  *
  */
 #include <inttypes.h>
+#include <string.h>
+#include "sdkconfig.h"
 #include "av_render_default.h"
 #include "media_lib_os.h"
 #include "esp_codec_dev.h"
@@ -84,6 +86,9 @@ static int i2s_render_open(audio_render_handle_t render, av_render_audio_frame_i
     }
     // TODO, notes when set clk i2s should not in reading or writing status or else it wil hangup
     ESP_LOGI(TAG, "open channel:%d sample_rate:%d bits:%d", info->channel, (int)info->sample_rate, info->bits_per_sample);
+#if CONFIG_VOICE_TEST_SILENT_PLAYBACK
+    ESP_LOGI(TAG, "Test playback muted");
+#endif
     esp_codec_dev_sample_info_t fs = {
         .bits_per_sample = info->bits_per_sample,
         .sample_rate = info->sample_rate,
@@ -107,6 +112,11 @@ static int i2s_render_write(audio_render_handle_t render, av_render_audio_frame_
     if (i2s->prepare_pcm) {
         i2s->prepare_pcm(audio_data, &i2s->info, i2s->ref_ctx);
     }
+#if CONFIG_VOICE_TEST_SILENT_PLAYBACK
+    if (audio_data->size > 0) {
+        memset(audio_data->data, 0, audio_data->size);
+    }
+#endif
     if (i2s->sonic_enable) {
         int sample_num = audio_data->size / SAMPLE_SIZE(i2s->info);
         esp_ae_sonic_in_data_t in_samples = {

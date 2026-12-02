@@ -1,0 +1,10 @@
+menu "Voice intercom audio tests"
+
+    config VOICE_TEST_SILENT_PLAYBACK
+        bool "Silence all local I2S audio during testing"
+        default n
+        help
+            Write silent PCM for all prompts and in-call playback, while
+            preserving the decoder, I2S writes and microphone capture.
+
+endmenu
