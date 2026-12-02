@@ -396,6 +396,8 @@ def main():
     reader = LogReader()
     calls = CallHistory()
     page = Path(__file__).with_name("index.html")
+    stability_page = page.with_name("stability.html")
+    stability_snapshot = BUILD / "voice-stability" / "dashboard.json"
 
     class Handler(BaseHTTPRequestHandler):
         def local_request(self):
@@ -423,6 +425,15 @@ def main():
             query = parse_qs(parsed.query)
             if parsed.path == "/":
                 self.respond(page.read_bytes(), "text/html; charset=utf-8")
+            elif parsed.path == "/stability-panel":
+                self.respond(stability_page.read_bytes(), "text/html; charset=utf-8")
+            elif parsed.path == "/api/stability":
+                try:
+                    data = stability_snapshot.read_bytes()
+                except OSError:
+                    self.send_error(503, "Stability status unavailable")
+                else:
+                    self.respond(data)
             elif parsed.path == "/api/state":
                 try:
                     self.respond(reader.snapshot(int(query.get("after", [0])[0]), int(query.get("epoch", [-1])[0])))

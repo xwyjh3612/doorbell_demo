@@ -3,7 +3,6 @@
 import argparse
 from datetime import datetime, timezone
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import msvcrt
 import os
@@ -11,7 +10,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import threading
 import time
 from urllib.request import urlopen
 import uuid
@@ -20,6 +18,7 @@ import uuid
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 WEB = 'https://voice.2811.top/index2.html'
+STATUS_PAGE = 'http://127.0.0.1:18891/#stability'
 BRIDGE = 'http://127.0.0.1:18892/'
 POLL = 8
 MAX_GAP = 90
@@ -111,6 +110,7 @@ class Watch:
         self.lock.seek(0)
         msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
         self.path = self.home / 'state.json'
+        self.dashboard = self.home / 'dashboard.json'
         self.state = read_json(self.path) or dict(mode='soak', verified=0, last_good=None, resume_at=None,
                                                 checks=[], issues=[], queue={}, batch=0, counts=[0, 0],
                                                 started=stamp(), since_review=[0, 0])
@@ -133,7 +133,6 @@ class Watch:
         self.firmware = args.firmware
         self.online = False
         self.maintenance = False
-        self.view = b'{}'
         self.outage = False
         if self.state.get('updated'):
             self.reset()
@@ -193,7 +192,7 @@ class Watch:
         if self.args.thread and fresh:
             text = '语音对讲每小时检查发现新问题：' + '；'.join(
                 f"{i['scenario']}：{i['reason']}（{i['report'] or '见本机状态页'}）" for i in fresh[:8])
-            text += (f'。状态页 http://127.0.0.1:{self.args.port}/ 。请先看证据并复现；有修复就验证、提交 Git，'
+            text += (f'。状态页 {STATUS_PAGE} 。请先看证据并复现；有修复就验证、提交 Git，'
                      '涉及固件才在设备空闲并暂停拨测后刷机。继续按原定多日测试。')
             key = fresh[0]['key']
             for i in fresh[1:8]:
@@ -326,11 +325,11 @@ class Watch:
         self.throttled_until = now + (0 if good or adopted else 60)
         self.save()
         if reached:
-            self.enqueue(f'milestone-{self.state["batch"]}', f'语音对讲已累计验证 {self.args.hours:g} 小时正常，暂停拨测并保持设备开机，{self.args.pause_hours:g} 小时后复测。状态页 http://127.0.0.1:{self.args.port}/ 。')
+            self.enqueue(f'milestone-{self.state["batch"]}', f'语音对讲已累计验证 {self.args.hours:g} 小时正常，暂停拨测并保持设备开机，{self.args.pause_hours:g} 小时后复测。状态页 {STATUS_PAGE} 。')
 
     def publish(self):
         now = time.time()
-        self.view = json.dumps(dict(updated=stamp(now), started=self.state['started'], mode=(
+        write_json(self.dashboard, dict(updated=stamp(now), started=self.state['started'], mode=(
             'maintenance' if self.maintenance else 'adopt' if self.adopt else self.state['mode']),
             verified=self.state['verified'], target=self.args.hours * 3600, online=self.online, active=self.active,
             next_review=stamp(self.next_review), resume_at=stamp(self.state['resume_at']) if self.state['resume_at'] else None,
@@ -339,31 +338,9 @@ class Watch:
             android=self.state.get('android', {}),
             last_batch=self.state.get('last_batch'), issues=self.state['issues'][-30:][::-1],
             checks=self.state['checks'][-72:][::-1], firmware=self.firmware, web=self.web_version,
-            queue_enabled=bool(self.args.thread), queue=list(self.state['queue'].values())[-10:][::-1]), ensure_ascii=False).encode()
+            queue_enabled=bool(self.args.thread), queue=list(self.state['queue'].values())[-10:][::-1]))
 
-    def serve(self):
-        watch = self
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                if self.path == '/api/status':
-                    body, kind = watch.view, 'application/json'
-                elif self.path == '/':
-                    body, kind = (HERE / 'index.html').read_bytes(), 'text/html; charset=utf-8'
-                else:
-                    self.send_error(404)
-                    return
-                self.send_response(200)
-                self.send_header('Content-Type', kind)
-                self.send_header('Content-Length', str(len(body)))
-                self.send_header('Cache-Control', 'no-store')
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, *_):
-                pass
-
-        server = ThreadingHTTPServer(('127.0.0.1', self.args.port), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    def run(self):
         last = self.last_console = self.serial_cursor = time.time()
         self.seen = 0
         if self.adopt and self.state.get('report') == str(self.adopt):
@@ -445,7 +422,6 @@ class Watch:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state-dir', type=Path, default=ROOT / 'build/voice-stability')
-    parser.add_argument('--port', type=int, default=18894)
     parser.add_argument('--node', required=True)
     parser.add_argument('--firmware', required=True)
     parser.add_argument('--thread', default=os.environ.get('CODEX_THREAD_ID'))
@@ -465,7 +441,7 @@ def main():
         parser.error('time intervals must be positive, and long calls at least 30 seconds')
     if args.thread:
         args.thread = str(uuid.UUID(args.thread))
-    Watch(args).serve()
+    Watch(args).run()
 
 
 if __name__ == '__main__':
