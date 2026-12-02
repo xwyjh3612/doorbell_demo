@@ -25,7 +25,7 @@
     <section><h2>近期异常</h2><div id="issues" class="rows muted">—</div></section>
   </div>
   <section><h2>每小时检查</h2><div class="scroll"><table><thead><tr><th>时间</th><th>阶段</th><th>通过 / 失败</th><th>串口</th><th>新异常</th><th>连续已验证</th></tr></thead><tbody id="hours"></tbody></table></div><p id="empty" class="muted">等待第一次整小时检查。</p></section>
-  <section><h2>测试范围</h2><p>Edge 呼入与设备呼出、三端抢接、同时呼入、通话中插呼、拒接与取消、同时互拨后重拨、双向长通话。采样时检查 RTP 停流、丢包和缓冲。此页当前接入 Wi-Fi 实机和 Edge；安卓 App 和 4G 未计入本轮。</p></section>
+  <section><h2>客户端与测试范围</h2><p id="clients" class="muted">正在读取客户端进度</p><p>Edge：抢接、同时呼入、插呼、拒接、取消、互拨后重拨和双向长通话。Android App：呼入呼出、拒接后重拨、和 Edge 抢接、后台通知接听、锁屏接听和双向长通话。本页连接 Wi-Fi 实机。</p></section>
   <footer><small id="update">—</small><a href="http://127.0.0.1:18891/">查看串口日志</a></footer>
   <details><summary>版本与复核通知</summary><div id="versions"></div></details>
 </main>
@@ -43,11 +43,14 @@ function render(s){
   put('active',s.active?'当前：'+s.active:s.mode==='idle'?'设备保持开机，串口继续监测':'等待启动测试');
   put('passed',s.counts[0]);put('failed',s.counts[1]);$('failed').className=s.counts[1]?'bad':'';
   put('check',clock(s.next_review));put('resume',clock(s.resume_at));
+  const apps=s.client_counts?.android;
+  put('clients',s.android_enabled?`Android ${s.android?.version||'待首轮'}${s.android?.api?' · API '+s.android.api:''} · ${apps?apps[0]+' 通过 / '+apps[1]+' 失败':'等待 App 拨测'}`:'当前由 Edge 拨测。');
   const metrics=$('metrics');metrics.replaceChildren();const latest=s.sample;
   if(latest){
     const number=(n,unit='')=>Number.isFinite(n)?`${n}${unit}`:'—';
-    item(metrics,`采样于通话第 ${Math.round(latest.atMs/1000)} 秒`,`接收 ${number(latest.rx?.[0]?.n)} 包 · 发送 ${number(latest.tx?.[0]?.n)} 包 · 丢包 ${number(latest.rx?.[0]?.lost)}`);
-    item(metrics,`缓冲 ${number(latest.browserBufferMs,' ms')} · 中继往返 ${number(Number.isFinite(latest.path?.rtt)?Math.round(latest.path.rtt*1000):null,' ms')}`,`DTLS ${latest.transport||'—'} · ICE ${latest.ice||'—'}`);
+    const fromApp=s.client==='android';
+    item(metrics,`采样于通话第 ${Math.round(latest.atMs/1000)} 秒`,`${fromApp?'ESP32 当期':'Edge 累计'}接收 ${number(latest.rx?.[0]?.n)} 包 · 发送 ${number(latest.tx?.[0]?.n)} 包`);
+    if(!fromApp)item(metrics,`缓冲 ${number(latest.browserBufferMs,' ms')} · 中继往返 ${number(Number.isFinite(latest.path?.rtt)?Math.round(latest.path.rtt*1000):null,' ms')}`,`DTLS ${latest.transport||'—'} · ICE ${latest.ice||'—'} · 丢包 ${number(latest.rx?.[0]?.lost)}`);
     item(metrics,`设备收包延迟变化 ${number(latest.deviceDelayGrowthMs,' ms')}`,'与本次通话初始时间对比，未包含扬声器播放。');
   }else{metrics.textContent='等待长通话采样';}
   const issues=$('issues');issues.replaceChildren();

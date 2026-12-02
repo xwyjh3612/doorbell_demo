@@ -115,11 +115,13 @@ class Watch:
                                                 checks=[], issues=[], queue={}, batch=0, counts=[0, 0],
                                                 started=stamp(), since_review=[0, 0])
         self.state.setdefault('since_review', [0, 0])
+        self.state.setdefault('client_counts', {'edge': self.state['counts'].copy()})
         self.adopt = args.adopt.resolve() if args.adopt else None
         self.proc = None
         self.previous = self.state.get('worker')
         self.report_path = self.adopt
         self.active = None
+        self.client = None
         self.last_sample = None
         self.last_console = 0
         self.serial_cursor = 0
@@ -243,6 +245,8 @@ class Watch:
         self.invalid = False
         self.state['batch'] += 1
         number = self.state['batch']
+        self.client = 'android' if self.args.android_serial and number % 2 == 0 else 'edge'
+        direction = (number - 1) // (2 if self.args.android_serial else 1) % 2
         folder = self.home / f'{number:05}-{datetime.now():%Y%m%d-%H%M%S}'
         folder.mkdir()
         self.report_path = folder / 'report.json'
@@ -253,14 +257,23 @@ class Watch:
                    VOICE_TEST_END=stamp(now + self.args.long_minutes * 60 + 900),
                    VOICE_TEST_STOP_FILE=str(self.stop_file), VOICE_TEST_REPORT=str(self.report_path),
                    VOICE_TEST_HOURLY=str(folder / 'checks.jsonl'), VOICE_TEST_LONG_MS=str(int(self.args.long_minutes * 60000)),
-                   VOICE_TEST_LONG_DIRECTION='device' if number % 2 else 'edge', VOICE_TEST_STOP_ON_PANIC='1',
+                   VOICE_TEST_LONG_DIRECTION='edge' if direction else 'device', VOICE_TEST_STOP_ON_PANIC='1',
                    VOICE_TEST_FIRMWARE=self.firmware, VOICE_TEST_SILENT_AUDIO=str(ROOT / 'build/edge-silent-input.wav'))
+        if self.client == 'android':
+            android = self.state.setdefault('android', {})
+            # Exercise the whole matrix first, then alternate both half-hour directions.
+            hold = 15 if not android.get('last_batch') else 1800
+            argv = [self.args.node, str(ROOT / 'tests/android/real-esp32-call-e2e.mjs'), '--real-device', self.args.device,
+                    '--hold-seconds', str(hold), '--long-direction', 'app' if direction else 'device', '--background-and-screen-off']
+            env.update(VOICE_TEST_ADB=self.args.adb, VOICE_TEST_SERIAL=self.args.android_serial,
+                       VOICE_TEST_AVD=self.args.android_avd, VOICE_TEST_CONSOLE=BRIDGE, VOICE_TEST_OUTPUT=str(folder),
+                       VOICE_TEST_PLAYWRIGHT=str(ROOT / 'build/radar-browser-tools/node_modules/playwright'))
         with (folder / 'runner.log').open('wb') as stream:
             self.proc = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                          creationflags=CREATION_FLAGS)
         self.state['worker'] = {'pid': self.proc.pid, 'stop': str(self.stop_file)}
         self.seen = 0
-        self.active = '正在启动 Edge'
+        self.active = '正在启动 Android App' if self.client == 'android' else '正在启动 Edge'
         self.last_sample = None
         self.save()
 
@@ -269,9 +282,14 @@ class Watch:
         self.active = current.get('name') or '通话用例间隔'
         self.last_sample = (current.get('samples') or [self.last_sample])[-1]
         rounds = report.get('rounds', [])
+        client = report.get('client', 'edge')
+        counts = self.state['client_counts'].setdefault(client, [0, 0])
+        if client == 'android' and report.get('appVersion'):
+            self.state.setdefault('android', {}).update(version=report['appVersion'], api=report.get('androidApi'))
         for row in rounds[self.seen:]:
             index = 0 if row.get('pass') else 1
             self.state['counts'][index] += 1
+            counts[index] += 1
             self.state['since_review'][index] += 1
             self.state['last_case'] = {k: row.get(k) for k in ('name', 'start', 'pass', 'reason', 'holdMs', 'winner')}
             for scenario, reason in failure_reasons({'rounds': [row]}):
@@ -297,9 +315,13 @@ class Watch:
             self.issue('测试环境', '网页或固件版本发生变化，或无法核对线上版本', self.report_path)
         reached = transition(self.state, good, started, finished, self.args.hours * 3600, self.args.pause_hours * 3600)
         self.state['last_batch'] = dict(at=stamp(finished), good=bool(good), report=str(self.report_path),
-                                        phase=report.get('phase'), adopted=adopted)
+                                        phase=report.get('phase'), adopted=adopted, client=self.client)
+        if self.client == 'android':
+            self.state.setdefault('android', {})['last_batch'] = self.state['last_batch']
         self.state.pop('worker', None)
         self.state.pop('report', None)
+        if adopted:
+            self.previous = None
         self.proc = self.report_path = self.active = None
         self.throttled_until = now + (0 if good or adopted else 60)
         self.save()
@@ -313,6 +335,8 @@ class Watch:
             verified=self.state['verified'], target=self.args.hours * 3600, online=self.online, active=self.active,
             next_review=stamp(self.next_review), resume_at=stamp(self.state['resume_at']) if self.state['resume_at'] else None,
             counts=self.state['counts'], sample=self.last_sample, last_case=self.state.get('last_case'),
+            client=self.client, client_counts=self.state['client_counts'], android_enabled=bool(self.args.android_serial),
+            android=self.state.get('android', {}),
             last_batch=self.state.get('last_batch'), issues=self.state['issues'][-30:][::-1],
             checks=self.state['checks'][-72:][::-1], firmware=self.firmware, web=self.web_version,
             queue_enabled=bool(self.args.thread), queue=list(self.state['queue'].values())[-10:][::-1]), ensure_ascii=False).encode()
@@ -342,6 +366,11 @@ class Watch:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         last = self.last_console = self.serial_cursor = time.time()
         self.seen = 0
+        if self.adopt and self.state.get('report') == str(self.adopt):
+            last_case = self.state.get('last_case') or {}
+            rounds = (read_json(self.adopt) or {}).get('rounds', [])
+            self.seen = next((i + 1 for i, row in enumerate(rounds) if row.get('start') == last_case.get('start')
+                              and row.get('name') == last_case.get('name')), 0)
         try:
             self.update_versions()
         except (OSError, ValueError):
@@ -365,7 +394,12 @@ class Watch:
                     self.complete(report, now, adopted=True)
                     self.adopt = None
                 elif now > self.args.adopt_deadline:
-                    self.active = '前一批未正常收尾，需确认旧进程已退出'
+                    if self.previous and not self.worker_alive(self.previous['pid']):
+                        self.issue('测试进程', '前一批意外退出，未留下完整报告', self.adopt)
+                        self.complete(report, now, adopted=True)
+                        self.adopt = None
+                    else:
+                        self.active = '前一批未正常收尾，需确认旧进程已退出'
             elif self.proc:
                 report = read_json(self.report_path)
                 if report:
@@ -394,14 +428,18 @@ class Watch:
     def takeover(self):
         # Ask the old test to exit, and wait until its PID is no longer live.
         Path(self.previous['stop']).touch()
-        result = subprocess.run(['tasklist.exe', '/FI', f'PID eq {int(self.previous["pid"])}', '/FO', 'CSV', '/NH'],
-                                capture_output=True, timeout=5, creationflags=CREATION_FLAGS)
-        if result.returncode == 0 and not result.stdout.lstrip().startswith(b'"'):
+        if not self.worker_alive(self.previous['pid']):
             self.previous = None
             self.state.pop('worker', None)
             self.issue('测试环境', '监督程序重启，上一批未计入连续时间')
         else:
             self.active = '等待上一批测试退出，避免同时呼叫'
+
+    @staticmethod
+    def worker_alive(pid):
+        result = subprocess.run(['tasklist.exe', '/FI', f'PID eq {int(pid)}', '/FO', 'CSV', '/NH'],
+                                capture_output=True, timeout=5, creationflags=CREATION_FLAGS)
+        return result.returncode != 0 or result.stdout.lstrip().startswith(b'"')
 
 
 def main():
@@ -418,6 +456,10 @@ def main():
     parser.add_argument('--long-minutes', type=float, default=30)
     parser.add_argument('--adopt', type=Path)
     parser.add_argument('--adopt-deadline', type=epoch, default=float('inf'))
+    parser.add_argument('--android-serial', help='Dedicated ADB emulator serial, e.g. emulator-5560')
+    parser.add_argument('--android-avd', default='VoiceStability_API35')
+    parser.add_argument('--adb', default='F:/android/sdk/platform-tools/adb.exe')
+    parser.add_argument('--device', default='189833342344184')
     args = parser.parse_args()
     if min(args.hours, args.pause_hours, args.review_minutes) <= 0 or args.long_minutes < .5:
         parser.error('time intervals must be positive, and long calls at least 30 seconds')

@@ -4,19 +4,39 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { writeState } from './state-file.mjs';
+import { DeviceReceiveTrend } from '../../tools/voice-stability/rtp-trend.mjs';
 
 const args = process.argv.slice(2);
 const option = name => args[args.indexOf(name) + 1];
 const device = args.includes('--real-device') ? option('--real-device') : '';
 if (!device || !/^[0-9]{12,20}$/.test(device)) throw Error('Specify --real-device DEVICE_ID to call physical hardware');
 const holdSeconds = args.includes('--hold-seconds') ? Number(option('--hold-seconds')) : 30;
-if (!Number.isFinite(holdSeconds) || holdSeconds < 10 || holdSeconds > 600) throw Error('Hold duration must be 10..600 seconds');
+if (!Number.isFinite(holdSeconds) || holdSeconds < 10 || holdSeconds > 1800) throw Error('Hold duration must be 10..1800 seconds');
+const longDirection = args.includes('--long-direction') ? option('--long-direction') : null;
+if (longDirection && !['app', 'device'].includes(longDirection)) throw Error('Invalid long-call direction');
+const durationFor = direction => !longDirection || direction === longDirection ? holdSeconds : 15;
 const consoleUrl = process.env.VOICE_TEST_CONSOLE || 'http://127.0.0.1:18889';
 const output = process.env.VOICE_TEST_OUTPUT || 'build/real-esp32-e2e';
 const browserModule = process.env.VOICE_TEST_PLAYWRIGHT;
 const checkWake = args.includes('--background-and-screen-off');
+const reportPath = process.env.VOICE_TEST_REPORT;
+const stopFile = process.env.VOICE_TEST_STOP_FILE;
 await fs.mkdir(output, { recursive: true });
 const results = [], startedAt = new Date().toISOString();
+const report = {client: 'android', phase: 'running', started: startedAt, rounds: []};
+const save = async () => { if (reportPath) await writeState(reportPath, report); };
+const stopping = () => stopFile && existsSync(stopFile);
+const checkStop = () => { if (stopping()) throw Error('测试维护暂停'); };
+const begin = async name => { checkStop(); report.current = {name: 'App · ' + name, start: new Date().toISOString()}; await save(); };
+const finish = async () => {
+  report.rounds.push({...report.current, pass:true});
+  delete report.current;
+  await save();
+};
+let ownsDevice = false;
+let ownsApp = false;
 const adb = (...values) => new Promise((resolve, reject) => execFile(
   process.env.VOICE_TEST_ADB || 'adb', ['-s', process.env.VOICE_TEST_SERIAL || 'emulator-5556', ...values],
   { encoding: 'utf8', timeout: 15000 }, (error, out) => error ? reject(error) : resolve(out)));
@@ -30,26 +50,29 @@ const waitUi = async text => {
   const deadline = Date.now() + 25000;
   while (Date.now() < deadline) {
     const value = await ui();
-    if (value.includes('text="' + text + '"')) return value;
+    if (typeof text === 'string' ? value.includes('text="' + text + '"') : text.test(value)) return value;
     await pause(300);
   }
   throw Error('App state not reached: ' + text);
 };
-const click = async (text, notification = false) => {
+const button = async (text, notification = false) => {
   const value = await ui();
   const match = value.match(new RegExp('<node[^>]*' + (notification ? '(?:text|content-desc)' : 'text') + '="' + text + '"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"'));
   if (!match) throw Error('App button not visible: ' + text);
   const [x1, y1, x2, y2] = match.slice(1).map(Number);
-  await adb('shell', 'input', 'tap', String(Math.round((x1 + x2) / 2)), String(Math.round((y1 + y2) / 2)));
+  return [String(Math.round((x1 + x2) / 2)), String(Math.round((y1 + y2) / 2))];
 };
+const click = async (text, notification) => adb('shell', 'input', 'tap', ...await button(text, notification));
 const logs = async () => {
-  const response = await fetch(consoleUrl);
+  const response = await fetch(consoleUrl, {signal: AbortSignal.timeout(3000)});
   if (!response.ok) throw Error('ESP32 console unavailable');
-  return (await response.json()).lines;
+  const value = await response.json();
+  if (value.connected === false) throw Error('ESP32 console disconnected');
+  return value.lines;
 };
 const anchor = async () => (await logs()).at(-1) || '';
 const command = async command => {
-  const response = await fetch(consoleUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command }) });
+  const response = await fetch(consoleUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command }), signal: AbortSignal.timeout(3000) });
   if (!response.ok) throw Error('Device command rejected: ' + command);
 };
 const waitLog = async (pattern, after) => {
@@ -65,23 +88,36 @@ const image = async name => {
   await adb('shell', 'screencap', '-p', '/sdcard/voice-real-test.png');
   await adb('pull', '/sdcard/voice-real-test.png', `${output}/${name}.png`);
 };
-const audioPattern = /Send A:(\d+) \[(\d+):(\d+)\] Recv A:(\d+) \[(\d+):(\d+)\]/;
+const audioPattern = /Send A:(-?\d+) \[(\d+):(\d+)\] Recv A:(-?\d+) \[(\d+):(\d+)\]/;
 const connected = async (name, after, seconds) => {
   await waitUi('通话中');
   await waitLog(/reason=webrtc_connected/, after);
-  const samples = new Map(), deadline = Date.now() + seconds * 1000;
+  const samples = new Map(), started = Date.now(), deadline = started + seconds * 1000;
+  const trend = new DeviceReceiveTrend();
+  let lastMedia = started, cursor = after, lastSave = 0, growing = 0;
+  report.current.samples = [];
   while (Date.now() < deadline) {
+    checkStop();
     for (const line of await logs()) {
-      if (line <= after) continue;
-      if (/Guru Meditation|PANIC|PeerConnectionState: 8|reason=webrtc_connect_failed/.test(line)) throw Error('ESP32 failed during ' + name);
+      if (line <= cursor) continue;
+      cursor = line;
+      if (/Guru Meditation|PANIC|PeerConnectionState: [18](?!\d)|reason=webrtc_connect_failed|Ringbuffer.*full/.test(line)) throw Error('ESP32 failed during ' + name);
       const match = line.match(audioPattern);
       if (match) {
         const values = match.slice(1).map(Number);
-        if (values[1] > 0 && values[2] > 0 && values[4] > 0 && values[5] > 0) samples.set(line.slice(0, 26), {
-          timestamp: line.slice(0, 26), sentPackets: values[1], sentBytes: values[2], receivedPackets: values[4], receivedBytes: values[5]
-        });
+        if (values[1] > 0 && values[2] > 0 && values[4] > 0 && values[5] > 0) {
+          lastMedia = Date.now();
+          samples.set(line.slice(0, 26), {timestamp: line.slice(0, 26), sentPackets: values[1],
+            sentBytes: values[2], receivedPackets: values[4], receivedBytes: values[5]});
+          const deviceDelayGrowthMs = trend.observe(line);
+          report.current.samples.push({atMs: Date.now() - started, tx: [{n: values[1]}], rx: [{n: values[4]}], deviceDelayGrowthMs});
+          growing = deviceDelayGrowthMs >= 1000 ? growing + 1 : 0;
+          if (growing >= 5) throw Error('ESP32 接收 App 音频的媒体时间持续落后 1 秒');
+        }
       }
     }
+    if (Date.now() - lastMedia >= 20000) throw Error('App 通话期间 ESP32 连续 20 秒未记录双向音频');
+    if (Date.now() - lastSave >= 4000) { lastSave = Date.now(); await save(); }
     await pause(800);
   }
   if (samples.size < Math.floor(seconds / 4)) throw Error('Insufficient bidirectional audio samples for ' + name);
@@ -92,36 +128,75 @@ const connected = async (name, after, seconds) => {
 };
 
 try {
+  if (process.env.VOICE_TEST_AVD) {
+    const avd = (await adb('emu', 'avd', 'name')).split(/\r?\n/)[0].trim();
+    if (avd !== process.env.VOICE_TEST_AVD) throw Error('App 测试模拟器未连接或名称不符');
+    ownsApp = true;
+  }
   const initialPackage = await adb('shell', 'dumpsys', 'package', 'com.youkong.voiceintercom');
   const appVersion = initialPackage.match(/versionName=(\S+)/)?.[1];
   const androidApi = (await adb('shell', 'getprop', 'ro.build.version.sdk')).trim();
+  Object.assign(report, {appVersion, androidApi});
+  await begin('启动和注册');
   await adb('shell', 'am', 'start', '-n', 'com.youkong.voiceintercom/.MainActivity');
   const initial = await ui();
-  if (!initial.includes('text="' + device + '"')) throw Error('App target differs from requested physical device');
-  if (initial.includes('text="挂断通话"')) await click('挂断通话');
-  await command('cmd close'); await waitUi('待机'); await pause(1500);
+  if (!initial.includes(device)) await waitUi(new RegExp(`text="[^"]*${device}[^"]*"`));
+  await waitUi(/text="呼叫设备"[^>]*enabled="true"/);
+  if (args.includes('--preflight-only')) {
+    console.log(`READY ${appVersion} Android API ${androidApi}`);
+    report.phase = 'complete';
+    await finish();
+  } else {
+    ownsDevice = true;
+    if (initial.includes('text="挂断通话"')) await click('挂断通话');
+    await command('cmd close'); await waitUi('待机'); await pause(1500);
+    await finish();
+    await runCalls(appVersion, androidApi);
+  }
+} catch (error) {
+  report.phase = stopping() ? 'stopped' : 'interrupted';
+  if (!stopping()) {
+    if (report.current) report.rounds.push({...report.current, pass:false, reason: error.message});
+    else report.interruption = error.message;
+  }
+  await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed: false, device, startedAt, error: error.message, results }, null, 2));
+  await image('failure').catch(() => {});
+  console.error(error); process.exitCode = 1;
+} finally {
+  if (ownsDevice) await command('cmd close').catch(() => {});
+  if (ownsApp) await adb('shell', 'am', 'force-stop', 'com.youkong.voiceintercom').catch(() => {});
+  report.finished = new Date().toISOString();
+  delete report.current;
+  await save();
+}
 
+async function runCalls(appVersion, androidApi) {
+  await begin(`设备呼出，通话 ${durationFor('device')} 秒`);
   let after = await anchor();
   await command('cmd ring'); await waitUi('设备来电'); await click('接听来电');
-  await connected('esp32-calls-app', after, holdSeconds);
+  await connected('esp32-calls-app', after, durationFor('device'));
   const hangupAfter = await anchor();
   await click('挂断通话'); await waitUi('待机');
   await waitLog(/Received bye, closing connection/, hangupAfter);
   results.push({ scenario: 'app-hangup-received-by-esp32', passed: true });
+  await finish();
   await pause(1500);
 
+  await begin(`App 呼出，通话 ${durationFor('app')} 秒`);
   after = await anchor();
   await click('呼叫设备'); await waitLog(/Offer cached, waiting for user/, after); await command('cmd answer');
-  await connected('app-calls-esp32', after, holdSeconds);
+  await connected('app-calls-esp32', after, durationFor('app'));
   await command('cmd close'); await waitUi('待机');
   results.push({ scenario: 'esp32-hangup-received-by-app', passed: true });
+  await finish();
   await pause(1500);
 
   if (browserModule) {
+    await begin('App 拒接后 Edge 仍能接听');
     // In the demo, any additional endpoint can remain ringing after the App declines.
     const {chromium} = createRequire(import.meta.url)(resolve(browserModule));
     const browser = await chromium.launch({headless: true, channel: 'msedge',
-      args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream']});
+      args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--mute-audio']});
     try {
       const page = await browser.newPage();
       await page.goto(`https://voice.2811.top/index2.html?device=${device}`);
@@ -141,6 +216,45 @@ try {
       await page.locator('#btnHangup').click({timeout: 3000});
       await waitLog(/Received bye, closing connection/, beforeHangup);
       results.push({ scenario: 'app-declines-other-endpoint-answers', passed: true });
+      await finish();
+      await pause(2500);
+
+      await begin('App 和 Edge 同时抢接');
+      const signals = [];
+      page.on('websocket', ws => ws.on('framereceived', ({payload}) => {
+        try { signals.push(JSON.parse(payload)); } catch {}
+      }));
+      await page.reload();
+      await page.waitForFunction(() => registered && ws?.readyState === WebSocket.OPEN);
+      after = await anchor();
+      await command('cmd ring');
+      await Promise.all([waitUi('设备来电'), page.waitForFunction(() => !document.querySelector('#btnAnswer').disabled)]);
+      const tap = await button('接听来电');
+      await Promise.allSettled([adb('shell','input','tap', ...tap), answer.click({timeout: 3000})]);
+      const until = Date.now() + 10000;
+      const outcome = () => signals.find(frame => frame.type === 'claim_granted' ||
+        frame.type === 'reject' && frame.data === 'answered_elsewhere');
+      while (!outcome() && Date.now() < until) await pause(150);
+      const decision = outcome();
+      if (!decision) throw Error('Edge 未收到抢接结果');
+      await waitLog(/reason=webrtc_connected/, after);
+      await waitLog(/Send A:-?\d+ \[[1-9]\d*:[1-9]\d*\] Recv A:-?\d+ \[[1-9]\d*:[1-9]\d*\]/, after);
+      const edgeWon = decision.type === 'claim_granted';
+      const raceHangup = await anchor();
+      if (edgeWon) {
+        await page.waitForFunction(() => pc?.connectionState === 'connected');
+        await waitUi(/text="[^"]*已由[^"]*接听/);
+        await page.locator('#btnHangup').click({timeout: 3000});
+      } else {
+        await waitUi('通话中');
+        await page.waitForFunction(() => pc === null && document.querySelector('#callStatus').textContent.includes('接听'));
+        await click('挂断通话');
+      }
+      await waitLog(/Received bye, closing connection/, raceHangup);
+      const links = (await logs()).filter(l => l > after && /reason=webrtc_connected/.test(l)).length;
+      if (links !== 1) throw Error('抢接没有只建立一路媒体');
+      report.current.winner = edgeWon ? 'Edge' : 'App';
+      await finish();
     } finally {
       await browser.close();
     }
@@ -154,16 +268,20 @@ try {
   }
   await pause(2500);
 
+  await begin('设备拒接 App 呼叫');
   after = await anchor();
   await click('呼叫设备'); await waitLog(/Offer cached, waiting for user/, after); await command('cmd reject');
   await waitUi('待机'); await waitLog(/Rejecting call from/, after);
   results.push({ scenario: 'esp32-rejects-app', passed: true });
+  await finish();
   await pause(1500);
 
+  await begin('挂断和拒接后重拨');
   after = await anchor();
   await command('cmd ring'); await waitUi('设备来电'); await click('接听来电');
   await connected('redial-after-hangup-and-reject', after, 15);
   await command('cmd close'); await waitUi('待机');
+  await finish();
 
   if (checkWake) {
     const pkg = 'com.youkong.voiceintercom';
@@ -189,15 +307,18 @@ try {
     await pause(1000);
     const svc = await adb('shell', 'dumpsys', 'activity', 'services', pkg);
     if (!svc.includes('isForeground=true')) throw Error('CallService did not stay in the foreground after leaving the App');
+    await begin('后台来电，从通知栏接听');
     after = await anchor(); await command('cmd ring'); await ringtone(true);
     await adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await pause(800);
     await click('(?:接听|Answer|ANSWER)', true);
     await connected('background-notification-answer', after, 15);
     await ringtone(false);
     await command('cmd close'); await reopen();
+    await finish();
 
     const lock = (await adb('shell', 'locksettings', 'get-disabled')).trim();
     if (!/^(true|false)$/.test(lock)) throw Error('Cannot read emulator keyguard setting');
+    await begin('锁屏来电和接听');
     try {
       if (lock === 'true') await adb('shell', 'locksettings', 'set-disabled', 'false');
       await adb('shell', 'input', 'keyevent', '3');
@@ -216,15 +337,11 @@ try {
       await adb('shell', 'wm', 'dismiss-keyguard');
     }
     await reopen();
+    await finish();
   }
 
   await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed: true, device, startedAt, completedAt: new Date().toISOString(),
-    appVersion, androidApi, transport: 'real ESP32-S3/ML307 4G, public WSS/MQTT/TURN', results }, null, 2));
+    appVersion, androidApi, transport: '实机 ESP32-S3，公网信令和 TURN', results }, null, 2));
+  report.phase = 'complete';
   console.log('ALL REAL ESP32 CALL FLOW CHECKS PASSED');
-} catch (error) {
-  await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed: false, device, startedAt, error: error.message, results }, null, 2));
-  await image('failure').catch(() => {});
-  console.error(error); process.exitCode = 1;
-} finally {
-  await command('cmd close').catch(() => {});
 }

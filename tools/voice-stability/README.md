@@ -2,7 +2,7 @@
 
 监督程序在 Windows 本机运行。浏览器打开 `http://127.0.0.1:18894/`；串口仍由已有的 18891 日志页和 18892 COM13 桥采集。测试使用静音固件和 Edge 的静音输入，自动确认双向媒体，不检查喇叭响度，也不把浏览器缓冲或中继往返时间当作端到端听感延迟。
 
-每批包含 16 个短用例和一项 30 分钟长通话；长通话按批交替测试两个拨打方向。短测覆盖三端抢接、同一设备同时来电、已接通时插呼、拒接、取消和交叉呼叫后重拨。长测同时看 Edge 收音缓冲和 ESP32 收包时间相对设备时钟的变化，用于发现延迟累积。连续通过的批次累计到 10 小时后，停止拨测并继续观察设备，默认 3 小时后复测。如果复测失败，重新开始连续轮测。电脑休眠、串口持续中断、固件重启、版本变化或批次未通过都不能计入连续时间。页面的小时检查独立于通话，每小时更新；只有新异常或达到阶段目标时才尝试给指定会话排队。Android App、4G 和真实端到端延迟需独立验收。
+Edge 每批包含 16 个短用例和一项 30 分钟长通话；长通话按批交替测试两个拨打方向。短测覆盖三端抢接、同一设备同时来电、已接通时插呼、拒接、取消和交叉呼叫后重拨。启用 App 后，App 和 Edge 轮流使用同一台 ESP32；App 首批使用短通话验证全流程，后续交替长测两个方向。长测观察 Edge 收音缓冲和 ESP32 收包时间相对设备时钟的变化。连续通过的批次累计到 10 小时后，停止拨测并继续观察设备，默认 3 小时后复测。如果复测失败，重新开始连续轮测。电脑休眠、串口持续中断、固件重启、版本变化或批次未通过都不能计入连续时间。页面的小时检查独立于通话，每小时更新；只有新异常或达到阶段目标时才尝试给指定会话排队。真实手机、4G 和端到端听感延迟需独立验收。
 
 在仓库根目录启动，使用本机已安装的 Node 22、Edge、Python 3.10+、`build/radar-browser-tools/node_modules/playwright` 以及 `build/edge-silent-input.wav`。先确认 COM13 正由 18892 桥管理且没有另一批拨测占用设备；已有批次可以用 `--adopt <报告路径> --adopt-deadline <预计结束时间>` 等它正常结束。`CODEX_THREAD_ID` 会从当前环境继承，如需显式指定可用 `--thread`。报告、小时记录和排队尝试均保存在 `build/voice-stability/`。
 
@@ -10,5 +10,7 @@
 $image = (Get-Content build/voice-wifi-release/heap-trace/flash-reuse-fixed-audit.json -Raw | ConvertFrom-Json).image_sha256
 python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.exe --firmware $image
 ```
+
+给启动命令加 `--android-serial emulator-5560` 可启用 App 轮测。模拟器默认名为 `VoiceStability_API35`，可用 `--android-avd` 指定。先安装要测的 APK、配置测试设备和唯一客户端 ID，再在模拟器授予麦克风、通知和全屏来电权限。拨测复用 `tests/android/real-esp32-call-e2e.mjs`，结束后退出测试 App，避免接到下一批 Edge 的来电。
 
 需要上板验证固件修复时，先创建 `build/voice-stability/maintenance`，确认当前 Node 测试进程结束且设备空闲，然后刷机。把实际刷入镜像的 SHA-256 写入 `build/voice-stability/firmware.sha256`，确认串口桥和设备上线后移除 `maintenance`。只改网页时走网页回归和发布即可。每次修复单独提交 Git。要停止监督程序，在同一目录创建 `stop`；当前批次退出后监督程序随之退出。删除 `stop` 后可重新启动，连续时间会从头计算。
