@@ -6,6 +6,7 @@
 <style>
 :root{font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#e1e8f2;background:#0c1220;color-scheme:dark;--muted:#a7b8cf;--line:#2b3b54;--accent:#8fc4ff;--green:#83e5b1;--alert:#ffa6aa}*{box-sizing:border-box}body{margin:0}main{padding:0 0 20px}header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}h1{margin:0;font-size:20px}h2{font-size:17px;margin:0 0 12px}p{margin:0}.muted,small,th{color:var(--muted)}.tag{display:inline-block;border-radius:50px;padding:4px 12px;background:#193454;color:#a8d3ff;font-weight:650}.ok{color:var(--green)}.bad{color:var(--alert)}.hero{background:#102d54;color:#f8fbff;border-radius:14px;padding:20px;margin-bottom:14px;display:grid;gap:14px}.hero small{color:#bfd4ee}.hero .deck{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px}.hero strong{font-size:27px;font-variant-numeric:tabular-nums}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:14px}.card,section{padding:17px 20px;border:1px solid var(--line);background:#141d2c;border-radius:12px}.card strong{display:block;font-size:21px;overflow-wrap:anywhere}.card small{display:block;margin-bottom:3px}section{margin-bottom:14px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}.rows{display:grid;gap:7px}.item{border-top:1px solid var(--line);padding:9px 0}.item:first-child{border:0}.item span{display:block;overflow-wrap:anywhere}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}th,td{padding:7px 10px;border-bottom:1px solid var(--line)}tr:last-child td{border-bottom:0}progress{width:100%;height:12px;border:0;border-radius:20px;overflow:hidden;background:#294b76}progress::-webkit-progress-bar{background:#294b76}progress::-webkit-progress-value{background:#72d4c0;border-radius:10px}a{color:var(--accent)}details{color:var(--muted);overflow-wrap:anywhere}footer{display:flex;justify-content:space-between;flex-wrap:wrap;gap:5px}#offline[hidden]{display:none}#offline{background:#fff2d7;color:#734e07;border-radius:10px;padding:12px;margin:0 0 14px}@media(max-width:740px){.pair{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}.card,section{padding:13px}}
 .failure{margin:0;border-top:1px solid var(--line);padding:10px 0}.failure:first-child{border:0}.failure summary{cursor:pointer;color:#ffd1d4}.failure summary small{display:block;padding-left:15px}.failure-body{margin-top:8px}.failure pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0c1220;border:1px solid var(--line);border-radius:8px;padding:9px;margin:8px 0;max-height:240px;overflow:auto;font-size:12px;line-height:1.5}.failure h3{font-size:14px;margin:8px 0 3px}.failure article+article{border-top:1px solid var(--line);margin-top:14px}.failure-body p{font-size:13px}
+.next-test{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}.next-test h2{margin-bottom:4px}.next-test strong{font-size:18px}.section-bar{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}.section-bar h2{margin:0}.section-bar select{font:inherit;background:#0c1220;color:inherit;border:1px solid var(--line);border-radius:6px;padding:4px 8px;max-width:100%}.call-case{min-width:165px;white-space:normal}.call-case small{display:block}.call-reason{white-space:normal;min-width:145px;max-width:270px;overflow-wrap:anywhere}.call-foot{display:block;margin-top:10px}
 </style>
 <main>
   <header><h1>稳定性测试进度</h1><span id="online" class="tag">连接中</span></header>
@@ -21,10 +22,20 @@
     <div class="card"><small>下次检查</small><strong id="check">—</strong></div>
     <div class="card"><small>下一次复测</small><strong id="resume">—</strong></div>
   </div>
+  <section class="next-test" aria-labelledby="next-title">
+    <div><h2 id="next-title">下一批测试</h2><strong id="next-case">正在读取轮测计划</strong><p id="next-scope" class="muted"></p></div>
+    <span id="next-when" class="tag">—</span>
+  </section>
   <div class="pair">
     <section><h2>长通话指标</h2><div id="metrics" class="rows">等待长通话采样</div><small>缓冲延迟和中继往返时间用于定位问题，不等于端到端听感延迟。</small></section>
     <section><h2>失败样例</h2><div id="issues" class="rows muted">—</div></section>
   </div>
+  <section aria-labelledby="recent-title">
+    <div class="section-bar"><h2 id="recent-title">通话记录</h2><label class="muted" for="call-batch">查看批次 <select id="call-batch"><option value="">最近 30 条</option></select></label></div>
+    <div class="scroll"><table><thead><tr><th>用例 / 批次</th><th>呼叫或开始</th><th>接通</th><th>结束</th><th>通话时长</th><th>结果</th><th>失败原因</th></tr></thead><tbody id="recent-calls"></tbody></table></div>
+    <p id="call-status" class="muted" role="status">正在读取通话记录…</p>
+    <small class="call-foot">旧报告未记录的时间显示为「—」；只有采样的记录显示观察时长。未接通、拒接等场景按测试预期判定结果。</small>
+  </section>
   <section><h2>每小时检查</h2><div class="scroll"><table><thead><tr><th>时间</th><th>阶段</th><th>通过 / 失败</th><th>串口</th><th>新异常</th><th>连续已验证</th></tr></thead><tbody id="hours"></tbody></table></div><p id="empty" class="muted">等待第一次整小时检查。</p></section>
   <section><h2>客户端与测试范围</h2><p id="clients" class="muted">正在读取客户端进度</p><p>Edge：抢接、同时呼入、插呼、拒接、取消、互拨后重拨和双向长通话。Android App：呼入呼出、拒接后重拨、和 Edge 抢接、后台通知接听、锁屏接听和双向长通话。本页连接 Wi-Fi 实机。</p></section>
   <footer><small id="update">—</small><a href="/#logs" target="_top">查看串口日志</a></footer>
@@ -39,6 +50,49 @@ const put=(id,text)=>$(id).textContent=text;
 function item(container,title,detail){const row=document.createElement('div');row.className='item';const head=document.createElement('span'),foot=document.createElement('small');head.textContent=title;foot.textContent=detail;row.append(head,foot);container.append(row);}
 function addText(parent,tag,text){const node=document.createElement(tag);node.textContent=text;parent.append(node);return node;}
 const seconds=ms=>`${(ms/1000).toFixed(1)} 秒`;
+const clientLabel=client=>client==='android'?'App':'Edge';
+function duration(ms){
+  const n=Math.round(ms/1000), minutes=Math.floor(n/60), rest=n%60;
+  return minutes?`${minutes} 分${rest?' '+rest+' 秒':''}`:seconds(ms);
+}
+function renderPlan(s, stale){
+  const plan=s.next_batch;
+  if(!plan){put('next-case','等待轮测计划');put('next-when','—');put('next-scope','');return;}
+  const client=clientLabel(plan.client);
+  const direction=plan.direction==='device'?'设备呼出 · '+client+' 接听':client+' 呼入 · 设备接听';
+  put('next-case',`第 ${plan.number} 批 · ${direction} · ${duration(plan.hold_seconds*1000)}`);
+  put('next-scope',plan.client==='android'?'同批检查拒接、重拨、抢接、通知栏和锁屏接听。':`同批跑 ${plan.short_cases} 项短用例，覆盖抢接、插呼、拒接和取消。`);
+  put('next-when',stale?'计划待更新':s.mode==='maintenance'?'维护结束后':s.mode==='idle'&&s.resume_at?clock(s.resume_at):!s.online?'串口恢复后':s.active?'当前批次结束后':'即将开始');
+}
+let callsRequest=0, callsSignature;
+async function refreshCalls(){
+  const request=++callsRequest, select=$('call-batch'), batch=select.value;
+  try{
+    const query=batch?'?batch='+encodeURIComponent(batch):'';
+    const response=await fetch('/api/stability/calls'+query,{signal:AbortSignal.timeout(4000)});
+    if(!response.ok)throw Error(response.status);
+    const data=await response.json();if(request!==callsRequest)return;
+    const options=['',...data.batches];
+    if(JSON.stringify(options)!==JSON.stringify([...select.options].map(o=>o.value))){
+      select.replaceChildren(...options.map(value=>new Option(value||'最近 30 条',value)));select.value=batch;
+    }
+    const signature=JSON.stringify(data.records);
+    if(signature!==callsSignature){
+      callsSignature=signature;
+      $('recent-calls').replaceChildren(...data.records.map(row=>{
+        const tr=document.createElement('tr');
+        const name=addText(tr,'td',row.name);name.className='call-case';
+        addText(name,'small',`${clientLabel(row.client)} · 第 ${Number(row.batch.split('-')[0])} 批`);
+        for(const time of [row.started_at,row.connected_at,row.ended_at])addText(tr,'td',clock(time));
+        addText(tr,'td',Number.isFinite(row.hold_ms)?duration(row.hold_ms):Number.isFinite(row.observed_ms)?'观察 '+duration(row.observed_ms):'—');
+        addText(tr,'td',row.passed?'通过':'失败').className=row.passed?'ok':'bad';
+        addText(tr,'td',row.reason||'—').className='call-reason';return tr;
+      }));
+    }
+    put('call-status',data.records.length?`显示 ${data.records.length} 条 · 最新在前`:'这个批次暂无已结束的通话记录');
+  }catch{if(request===callsRequest)put('call-status','暂时无法读取记录，将自动重试。');}
+}
+$('call-batch').addEventListener('change',refreshCalls);
 async function showFailure(issue, body){
   if(body.dataset.loaded)return;
   body.dataset.loaded='true';body.textContent='正在读取失败记录…';
@@ -92,7 +146,9 @@ function render(s){
   put('online',s.online?'串口在线':'串口无数据');$('online').className='tag '+(s.online?'ok':'bad');
   put('mode',labels[s.mode]||s.mode);put('verified',`${hours(s.verified)} / ${s.target/3600} 小时`);
   $('progress').max=s.target;$('progress').value=s.verified;
-  put('active',s.active?'当前：'+s.active:s.mode==='idle'?'设备保持开机，串口继续监测':'等待启动测试');
+  const stale=Date.now()-Date.parse(s.updated)>=30000;
+  put('active',s.active?'当前：'+s.active:s.mode==='idle'?'设备保持开机，串口继续监测':s.mode==='maintenance'?'暂停拨测，等待维护结束':'等待启动测试');
+  renderPlan(s,stale);
   put('passed',s.counts[0]);put('failed',s.counts[1]);$('failed').className=s.counts[1]?'bad':'';
   put('check',clock(s.next_review));put('resume',clock(s.resume_at));
   const apps=s.client_counts?.android;
@@ -109,9 +165,14 @@ function render(s){
   $('hours').replaceChildren();$('empty').hidden=s.checks.length>0;
   for(const h of s.checks){const tr=document.createElement('tr');for(const val of [clock(h.at),labels[h.mode],`${h.passed} / ${h.failed}`,h.online?'在线':'离线',h.new_issues,hours(h.verified)]){const td=document.createElement('td');td.textContent=val;tr.append(td);} $('hours').append(tr);}
   put('versions',`固件 ${s.firmware||'—'} ｜ 网页 ${s.web||'—'} ｜ Codex 队列 ${s.queue_enabled?(s.queue[0]?.status||'等待异常'):'未启用'}`);
-  put('update','更新时间 '+clock(s.updated));$('offline').hidden=Date.now()-Date.parse(s.updated)<30000;
+  put('update','更新时间 '+clock(s.updated));$('offline').hidden=!stale;
 }
-async function refresh(){try{const r=await fetch('/api/stability',{cache:'no-store',signal:AbortSignal.timeout(4500)});if(!r.ok)throw Error(r.status);const s=await r.json();render(s);}catch{$('offline').hidden=false;}finally{setTimeout(refresh,5000);}}
+async function refresh(){
+  const calls=refreshCalls();
+  try{const r=await fetch('/api/stability',{cache:'no-store',signal:AbortSignal.timeout(4500)});if(!r.ok)throw Error(r.status);render(await r.json());}
+  catch{$('offline').hidden=false;put('next-when','计划待更新');}
+  finally{await calls;setTimeout(refresh,5000);}
+}
 if(window.frameElement){const main=document.querySelector('main');new ResizeObserver(()=>{if(main.offsetHeight)window.frameElement.height=main.offsetHeight+1;}).observe(main);}
 refresh();
 </script>

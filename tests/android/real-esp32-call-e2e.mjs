@@ -31,7 +31,7 @@ const stopping = () => stopFile && existsSync(stopFile);
 const checkStop = () => { if (stopping()) throw Error('测试维护暂停'); };
 const begin = async name => { checkStop(); report.current = {name: 'App · ' + name, start: new Date().toISOString()}; await save(); };
 const finish = async () => {
-  report.rounds.push({...report.current, pass:true});
+  report.rounds.push({...report.current, endedAt: new Date().toISOString(), pass:true});
   delete report.current;
   await save();
 };
@@ -91,7 +91,8 @@ const image = async name => {
 const audioPattern = /Send A:(-?\d+) \[(\d+):(\d+)\] Recv A:(-?\d+) \[(\d+):(\d+)\]/;
 const connected = async (name, after, seconds) => {
   await waitUi('通话中');
-  await waitLog(/reason=webrtc_connected/, after);
+  const connection = await waitLog(/reason=webrtc_connected/, after);
+  report.current.deviceTimes = {connected: connection.split(' ', 1)[0]};
   const samples = new Map(), started = Date.now(), deadline = started + seconds * 1000;
   const trend = new DeviceReceiveTrend();
   let lastMedia = started, cursor = after, lastSave = 0, growing = 0;
@@ -121,6 +122,7 @@ const connected = async (name, after, seconds) => {
     await pause(800);
   }
   if (samples.size < Math.floor(seconds / 4)) throw Error('Insufficient bidirectional audio samples for ' + name);
+  report.current.holdMs = Date.now() - started;
   await waitUi('通话中');
   await image(name);
   results.push({ scenario: name, connected: true, observedSeconds: seconds, audioSamples: [...samples.values()] });
@@ -156,7 +158,7 @@ try {
 } catch (error) {
   report.phase = stopping() ? 'stopped' : 'interrupted';
   if (!stopping()) {
-    if (report.current) report.rounds.push({...report.current, pass:false, reason: error.message});
+    if (report.current) report.rounds.push({...report.current, endedAt: new Date().toISOString(), pass:false, reason: error.message});
     else report.interruption = error.message;
   }
   await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed: false, device, startedAt, error: error.message, results }, null, 2));

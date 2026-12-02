@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import time
 from urllib.request import urlopen
 import uuid
@@ -17,6 +18,8 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+sys.path.insert(0, str(HERE))
+from voice_rotation import batch_plan
 WEB = 'https://voice.2811.top/index2.html'
 STATUS_PAGE = 'http://127.0.0.1:18891/#stability'
 BRIDGE = 'http://127.0.0.1:18892/'
@@ -250,32 +253,35 @@ class Watch:
         self.revision = f'{firmware}:{web}'
         return changed
 
+    def next_batch(self):
+        return batch_plan(self.state['batch'] + 1, bool(self.args.android_serial),
+                          bool(self.state.get('android', {}).get('last_batch')), self.args.long_minutes)
+
     def launch(self, now):
         if self.update_versions():
             self.reset()
         self.invalid = False
-        self.state['batch'] += 1
-        number = self.state['batch']
-        self.client = 'android' if self.args.android_serial and number % 2 == 0 else 'edge'
-        direction = (number - 1) // (2 if self.args.android_serial else 1) % 2
+        plan = self.next_batch()
+        number = self.state['batch'] = plan['number']
+        self.client = plan['client']
+        direction = plan['direction']
         folder = self.home / f'{number:05}-{datetime.now():%Y%m%d-%H%M%S}'
         folder.mkdir()
         self.report_path = folder / 'report.json'
         self.state['report'] = str(self.report_path)
         self.stop_file = folder / 'stop'
         argv = [self.args.node, str(HERE / 'edge.mjs'), '--live']
-        env = dict(os.environ, VOICE_TEST_EDGE_ONLY='1', VOICE_TEST_ROUNDS='16', VOICE_TEST_MINUTES='60',
+        env = dict(os.environ, VOICE_TEST_EDGE_ONLY='1', VOICE_TEST_ROUNDS=str(plan['short_cases'] or 16), VOICE_TEST_MINUTES='60',
                    VOICE_TEST_END=stamp(now + self.args.long_minutes * 60 + 900),
                    VOICE_TEST_STOP_FILE=str(self.stop_file), VOICE_TEST_REPORT=str(self.report_path),
-                   VOICE_TEST_HOURLY=str(folder / 'checks.jsonl'), VOICE_TEST_LONG_MS=str(int(self.args.long_minutes * 60000)),
-                   VOICE_TEST_LONG_DIRECTION='edge' if direction else 'device', VOICE_TEST_STOP_ON_PANIC='1',
+                   VOICE_TEST_HOURLY=str(folder / 'checks.jsonl'), VOICE_TEST_LONG_MS=str(round(plan['hold_seconds'] * 1000)),
+                   VOICE_TEST_LONG_DIRECTION='edge' if direction == 'edge' else 'device', VOICE_TEST_STOP_ON_PANIC='1',
                    VOICE_TEST_FIRMWARE=self.firmware, VOICE_TEST_SILENT_AUDIO=str(ROOT / 'build/edge-silent-input.wav'))
         if self.client == 'android':
-            android = self.state.setdefault('android', {})
             # Exercise the whole matrix first, then alternate both half-hour directions.
-            hold = 15 if not android.get('last_batch') else 1800
             argv = [self.args.node, str(ROOT / 'tests/android/real-esp32-call-e2e.mjs'), '--real-device', self.args.device,
-                    '--hold-seconds', str(hold), '--long-direction', 'app' if direction else 'device', '--background-and-screen-off']
+                    '--hold-seconds', str(plan['hold_seconds']), '--long-direction', 'app' if direction == 'android' else 'device',
+                    '--background-and-screen-off']
             env.update(VOICE_TEST_ADB=self.args.adb, VOICE_TEST_SERIAL=self.args.android_serial,
                        VOICE_TEST_AVD=self.args.android_avd, VOICE_TEST_CONSOLE=BRIDGE, VOICE_TEST_OUTPUT=str(folder),
                        VOICE_TEST_PLAYWRIGHT=str(ROOT / 'build/radar-browser-tools/node_modules/playwright'))
@@ -348,6 +354,7 @@ class Watch:
             counts=self.state['counts'], sample=self.last_sample, last_case=self.state.get('last_case'),
             client=self.client, client_counts=self.state['client_counts'], android_enabled=bool(self.args.android_serial),
             android=self.state.get('android', {}),
+            next_batch=self.next_batch(),
             last_batch=self.state.get('last_batch'), issues=self.state['issues'][-30:][::-1],
             checks=self.state['checks'][-72:][::-1], firmware=self.firmware, web=self.web_version,
             queue_enabled=bool(self.args.thread), queue=list(self.state['queue'].values())[-10:][::-1]))

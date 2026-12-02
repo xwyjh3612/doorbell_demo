@@ -25,7 +25,7 @@ class SerialMaintenanceTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.watch = watch_module.Watch(SimpleNamespace(
             state_dir=Path(directory.name), adopt=None, firmware='a' * 64, review_minutes=60,
-            hours=10, android_serial=None, thread=None))
+            hours=10, android_serial=None, thread=None, long_minutes=30))
         self.addCleanup(self.watch.lock.close)
         self.watch.last_console = self.watch.serial_cursor = 100
         self.watch.state['verified'] = 7200

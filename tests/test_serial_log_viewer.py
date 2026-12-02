@@ -228,5 +228,50 @@ class CallHistoryTests(unittest.TestCase):
         self.assertEqual(1, self.history.snapshot()["summary"]["failed"])
 
 
+class StabilityHistoryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.view = module.StabilityHistory(module.CallHistory(temp.name))
+        self.view.folder.mkdir(parents=True)
+
+    def save(self, path, contents):
+        target = self.view.folder / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(contents), encoding="utf-8")
+        return str(target)
+
+    def test_history_uses_real_call_times_and_preserves_missing_app_times(self):
+        self.save("00009-20261202-143239/report.json", {"rounds": [
+            {"name": "设备呼出", "pass": False, "reason": "网路断开\nstack", "holdMs": 20000,
+             "deviceTimes": {"ring": "14:00", "connected": "14:01", "closed": "14:02"}}]})
+        self.save("00010-20261202-145657/report.json", {"client": "android", "rounds": [
+            {"name": "App · 启动和注册", "pass": True},
+            {"name": "App · 设备呼出", "pass": True, "samples": [{"atMs": 15001}]}],
+            "current": {"name": "App · 锁屏来电和接听"}})
+        current = self.view.calls()
+        self.assertEqual(["00010-20261202-145657", "00009-20261202-143239"], current["batches"])
+        app, edge = current["records"]
+        self.assertIsNone(app["connected_at"])
+        self.assertEqual(15001, app["observed_ms"])
+        self.assertEqual(("14:00", "14:01", "14:02", "网路断开"),
+                         (edge["started_at"], edge["connected_at"], edge["ended_at"], edge["reason"]))
+        self.assertEqual([edge], self.view.calls(current["batches"][1])["records"])
+        with self.assertRaises(ValueError):
+            self.view.calls("../../outside")
+
+    def test_schedule_matches_running_supervisor_rotation(self):
+        for batch, client, call_from in ((1, "edge", "device"), (2, "android", "device"),
+                                         (3, "edge", "edge"), (4, "android", "android")):
+            plan = module.batch_plan(batch, True, False)
+            self.assertEqual((client, call_from), (plan["client"], plan["direction"]))
+        self.assertEqual("edge", module.batch_plan(2, False, False)["direction"])
+        self.assertEqual(15, module.batch_plan(2, True, False)["hold_seconds"])
+        self.assertEqual(1800, module.batch_plan(2, True, True)["hold_seconds"])
+        self.save("dashboard.json", {"android_enabled": True})
+        self.save("state.json", {"batch": 10})
+        self.assertEqual(module.batch_plan(11, True, False), self.view.status()["next_batch"])
+
+
 if __name__ == "__main__":
     unittest.main()

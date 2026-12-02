@@ -6,10 +6,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import sys
 import threading
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "voice-stability"))
+from voice_rotation import batch_plan
+
 BUILD = ROOT / "build"
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 LOG_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?")
@@ -390,6 +394,8 @@ class LogReader:
 
 
 class StabilityHistory:
+    RECENT_LIMIT = 30
+
     def __init__(self, reports):
         self.reports = reports
         self.folder = reports.build / "voice-stability"
@@ -404,11 +410,51 @@ class StabilityHistory:
             batch = report(state["report"]) if state.get("report") else {}
         active = batch.get("current") or {}
         same_case = bool(active) and active.get("name") == snapshot.get("active")
-        return {**snapshot, "activity": {
+        plan = snapshot.get("next_batch")
+        # Existing supervisors can keep their current calls during a viewer upgrade.
+        if plan is None and isinstance(state.get("batch"), int):
+            plan = batch_plan(state["batch"] + 1, snapshot.get("android_enabled", False),
+                              bool(state.get("android", {}).get("last_batch")))
+        return {**snapshot, "next_batch": plan, "activity": {
             "started_at": active.get("start") if same_case else None,
             "client": batch.get("client", "edge") if batch else None,
             "has_samples": same_case and bool(active.get("samples")),
         }}
+
+    @staticmethod
+    def call_row(row, batch, client):
+        times = row.get("deviceTimes") or {}
+        started = test_time(row.get("start"))
+        ended = times.get("closed") or row.get("endedAt")
+        if not ended and started and isinstance(row.get("durationMs"), (float, int)):
+            ended = (started + timedelta(milliseconds=row["durationMs"])).isoformat()
+        observed = (row.get("samples") or [{}])[-1].get("atMs")
+        return dict(batch=batch, client=client, name=row["name"], passed=row["pass"],
+                    started_at=times.get("ring") or row.get("start"), connected_at=times.get("connected"),
+                    ended_at=ended, hold_ms=row.get("holdMs"), observed_ms=observed,
+                    reason=(str(row.get("reason") or "").split("\n", 1)[0][:300]))
+
+    def calls(self, batch=None):
+        with self.reports.lock:
+            choices = sorted((p for p in self.folder.glob("*/report.json")
+                              if re.fullmatch(r"\d{5,}-\d{8}-\d{6}", p.parent.name)),
+                             key=lambda p: (int(p.parent.name.split("-", 1)[0]), p.parent.name), reverse=True)
+            sources = [p for p in choices if not batch or p.parent.name == batch]
+            if batch and not sources:
+                raise ValueError("Unknown stability batch")
+            rows = []
+            for source in sources:
+                report = self.reports.read_json(source)
+                client = report.get("client", "edge")
+                for row in reversed(report.get("rounds", [])):
+                    if row.get("name") == "App · 启动和注册" or type(row.get("pass")) is not bool:
+                        continue
+                    rows.append(self.call_row(row, source.parent.name, client))
+                    if not batch and len(rows) == self.RECENT_LIMIT:
+                        break
+                if not batch and len(rows) == self.RECENT_LIMIT:
+                    break
+        return {"batches": [p.parent.name for p in choices], "records": rows, "batch": batch}
 
     def failure(self, key):
         with self.reports.lock:
@@ -485,6 +531,11 @@ def main():
                     self.send_error(404)
                 else:
                     self.respond(detail)
+            elif parsed.path == "/api/stability/calls":
+                try:
+                    self.respond(stability.calls(query.get("batch", [None])[0]))
+                except ValueError:
+                    self.send_error(400, "Unknown stability batch")
             elif parsed.path == "/api/state":
                 try:
                     self.respond(reader.snapshot(int(query.get("after", [0])[0]), int(query.get("epoch", [-1])[0])))
