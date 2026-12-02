@@ -106,6 +106,74 @@ public class MqttSignalingService {
         return true;
     }
 
+    private static final class SpeakerRequest {
+        final String device, endpoint, account, request;
+        final long expiresAt = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+
+        SpeakerRequest(String device, String endpoint, String account, String request) {
+            this.device = device;
+            this.endpoint = endpoint;
+            this.account = account;
+            this.request = request;
+        }
+    }
+
+    // Only the configured demo device participates. A single outstanding command also
+    // bounds AT traffic and avoids queuing multiple changes to the same speaker.
+    private final java.util.concurrent.atomic.AtomicReference<SpeakerRequest> speakerRequest =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
+    public void demoSpeakerControl(String endpoint, SignalingMessage message) {
+        if (!sessionManager.joinedDemo(endpoint, message.getTarget()) ||
+                !(message.getData() instanceof JSONObject)) return;
+        JSONObject input = (JSONObject) message.getData();
+        Object id = input.get("request");
+        Object muted = input.get("muted");
+        if (!(id instanceof String) || !DispatchAlerts.valid((String) id) ||
+                (input.containsKey("muted") && !(muted instanceof Boolean))) return;
+        SpeakerRequest current = new SpeakerRequest(message.getTarget(), endpoint, message.getFrom(), (String) id);
+        SpeakerRequest previous = speakerRequest.get();
+        if ((previous != null && System.nanoTime() - previous.expiresAt < 0) ||
+                !speakerRequest.compareAndSet(previous, current)) {
+            replySpeaker(current, null, "正在等待上一个操作，稍后再试");
+            return;
+        }
+        JSONObject data = new JSONObject();
+        data.put("request", current.request);
+        if (muted != null) data.put("muted", muted);
+        message.setData(data);
+        if (!delivery.device(current.device, message) && speakerRequest.compareAndSet(current, null)) {
+            replySpeaker(current, null, "设备信令服务未连接");
+        }
+    }
+
+    private void handleSpeakerState(String device, SignalingMessage message) {
+        SpeakerRequest current = speakerRequest.get();
+        if (current == null || System.nanoTime() - current.expiresAt >= 0 ||
+                !current.device.equals(device) || !device.equals(message.getFrom()) ||
+                !current.account.equals(message.getTarget()) || !(message.getData() instanceof JSONObject)) return;
+        JSONObject data = (JSONObject) message.getData();
+        Object muted = data.get("muted");
+        if (current.request.equals(data.get("request")) && muted instanceof Boolean &&
+                speakerRequest.compareAndSet(current, null)) {
+            replySpeaker(current, (Boolean) muted, null);
+        }
+    }
+
+    private void replySpeaker(SpeakerRequest request, Boolean muted, String error) {
+        if (!sessionManager.joinedDemo(request.endpoint, request.device)) return;
+        SignalingMessage reply = new SignalingMessage();
+        reply.setType("speaker_state");
+        reply.setFrom(request.device);
+        reply.setTarget(request.account);
+        JSONObject data = new JSONObject();
+        data.put("request", request.request);
+        if (error == null) data.put("muted", muted);
+        else data.put("error", error);
+        reply.setData(data);
+        delivery.phone(request.endpoint, reply);
+    }
+
     @PostConstruct
     public void init() {
         initMqttClient();
@@ -197,6 +265,9 @@ public class MqttSignalingService {
                     break;
                 case "customized":
                     handleCustomizedMessage(message);
+                    break;
+                case "speaker_state":
+                    handleSpeakerState(extractDeviceIdFromTopic(topic), message);
                     break;
 
                 case "ring":

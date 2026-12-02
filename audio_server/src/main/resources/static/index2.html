@@ -24,6 +24,7 @@
     .call-timing>div{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#13212b}
     .call-timing dt{color:var(--muted);font-size:12px}.call-timing dd{margin:2px 0 0;font-size:19px;font-weight:700;font-variant-numeric:tabular-nums}
     .call-timing[data-phase="active"] #callDuration{color:var(--accent)}
+    .media-test dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}.media-test dt{color:var(--muted);font-size:12px}.media-test dd{margin:1px 0 0;font-size:17px;font-weight:700;font-variant-numeric:tabular-nums}.media-test[data-state="live"] dd{color:var(--accent)}
     .sensing{margin-top:16px}.sensing-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:20px}.sensing-grid>*{min-width:0}.sensing-panel{padding:14px;border-radius:12px;background:#13212b;border:1px solid var(--line)}
     .radar-hero{display:flex;align-items:center;gap:12px;margin-bottom:12px}.radar-icon{display:grid;place-items:center;width:54px;height:54px;flex:none;border-radius:50%;border:1px solid currentColor;color:var(--muted);background:#253544}.radar-icon svg{width:28px;height:28px}.radar-hero[data-state="still"] .radar-icon,.radar-hero[data-state="present"] .radar-icon{color:var(--accent);background:#203d3d}.radar-hero[data-state="moving"] .radar-icon{color:var(--blue);background:#233c54}
     .radar-hero strong{font-size:20px}.radar-hero p,.sensing-note{font-size:12px;color:var(--muted)}.radar-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:0 0 10px}.radar-metrics>div{padding:7px;border:1px solid var(--line);border-radius:8px}.radar-metrics dt{color:var(--muted);font-size:12px}.radar-metrics dd{margin:2px 0 0;font-size:18px;font-weight:700;font-variant-numeric:tabular-nums}.radar-metrics small{display:block;color:var(--muted);font-size:10px;font-weight:400}.radar-metrics dd[data-cached]{color:var(--muted)}
@@ -57,6 +58,13 @@
         <button class="btn btn-danger" id="btnHangup" onclick="hangupCall()" disabled>挂断</button>
         <button class="btn btn-warning" id="btnReject" onclick="rejectRing()" disabled>拒接</button>
       </div>
+      <div id="deviceSpeaker" hidden>
+        <div class="toolbar">
+          <button type="button" id="btnDeviceSpeaker" disabled>查询扬声器状态</button>
+        </div>
+        <p class="field-note" id="deviceSpeakerStatus" role="status">等待连接</p>
+        <p class="field-note">控制设备的铃声、提示音和通话播放。麦克风照常工作，设备重启后恢复有声。</p>
+      </div>
     </section>
     <div class="side">
       <section class="card" aria-labelledby="networkTitle">
@@ -70,6 +78,17 @@
         <div class="audio-controls"><span id="micLabel">麦克风电平</span><div class="audio-meter" id="micMeter" role="meter" aria-labelledby="micLabel" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="audio-meter-fill"></div></div></div>
         <div class="audio-controls"><span id="speakerLabel">扬声器电平</span><div class="audio-meter" id="speakerMeter" role="meter" aria-labelledby="speakerLabel" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="audio-meter-fill"></div></div></div>
       </section>
+      <details class="card media-test" id="mediaTest">
+        <summary>通话链路诊断</summary>
+        <p id="mediaTestStatus" class="muted">通话接通后开始采样。</p>
+        <dl>
+          <div><dt>网络往返</dt><dd id="mediaRtt">—</dd></div>
+          <div><dt>网页接收缓冲</dt><dd id="mediaBuffer">—</dd></div>
+          <div><dt>网页发包</dt><dd id="mediaSendRate">—</dd></div>
+          <div><dt>网页收包</dt><dd id="mediaRecvRate">—</dd></div>
+        </dl>
+        <p class="field-note">最近一次采样。接收缓冲只代表浏览器端，无法测出网页到设备喇叭的实际延迟。</p>
+      </details>
     </div>
   </div>
   <section class="card sensing" aria-labelledby="sensingTitle">
@@ -152,12 +171,58 @@
   let callOperation = null;
   let callStartedAt = null;
   let callDurationTimer = null;
+  let mediaTestRun = null;
   const callTimeFormat = new Intl.DateTimeFormat('zh-CN', {
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
   });
   const defaultWebId = 'web_' + Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, '0')).join('');
   const demoDevice = location.hostname === 'voice.2811.top' ? '189833342344184' : null;
   let registered = false;
+  let speakerBoundDevice = null;
+  let speakerMuted = null;
+  let speakerPending = null;
+
+  function renderDeviceSpeaker(note) {
+    const panel = document.getElementById('deviceSpeaker');
+    const selected = document.getElementById('targetDeviceId').value.trim();
+    panel.hidden = !demoDevice || selected !== demoDevice;
+    const active = registered && speakerBoundDevice === demoDevice;
+    const button = document.getElementById('btnDeviceSpeaker');
+    button.disabled = !active || Boolean(speakerPending);
+    button.textContent = speakerMuted === null ? '查询扬声器状态' : speakerMuted ? '恢复设备声音' : '静音设备扬声器';
+    document.getElementById('deviceSpeakerStatus').textContent = note ||
+      (!active ? '请连接演示设备' : speakerMuted === null ? '状态未知' : speakerMuted ? '设备已静音' : '设备扬声器已开启');
+  }
+
+  function resetDeviceSpeaker() {
+    clearTimeout(speakerPending?.timer);
+    speakerPending = null;
+    speakerMuted = null;
+    renderDeviceSpeaker();
+  }
+
+  function requestDeviceSpeaker(muted) {
+    if (speakerPending || !demoDevice || !registered || speakerBoundDevice !== demoDevice ||
+        document.getElementById('targetDeviceId').value.trim() !== demoDevice || ws?.readyState !== WebSocket.OPEN) return;
+    const request = crypto.randomUUID();
+    speakerPending = {request, timer: setTimeout(() => {
+      speakerPending = null;
+      speakerMuted = null;
+      renderDeviceSpeaker('设备未确认，请重新查询状态');
+    }, 8500)};
+    renderDeviceSpeaker('正在等设备确认…');
+    const data = {request};
+    if (typeof muted === 'boolean') data.muted = muted;
+    sendSignaling({type: 'speaker_control', target: demoDevice, data});
+  }
+
+  function handleDeviceSpeaker(message) {
+    if (!speakerPending || message.from !== demoDevice || message.data?.request !== speakerPending.request) return;
+    clearTimeout(speakerPending.timer);
+    speakerPending = null;
+    speakerMuted = typeof message.data.muted === 'boolean' ? message.data.muted : null;
+    renderDeviceSpeaker(speakerMuted === null ? (message.data.error || '设备未确认，请重新查询状态') : null);
+  }
 
   // ==================== WebSocket 连接 ====================
   function connectWebSocket() {
@@ -182,6 +247,7 @@
       // 注册设备
       const deviceId = document.getElementById('localDeviceId').value;
       const target = document.getElementById('targetDeviceId').value.trim();
+      speakerBoundDevice = target;
       const profile = target === demoDevice ? {version: 3, data: {install: defaultWebId, name: '电脑网页'}} : {};
       sendSignaling({
         type: 'register',
@@ -204,6 +270,8 @@
     ws.onclose = () => {
       ws = null;
       registered = false;
+      speakerBoundDevice = null;
+      resetDeviceSpeaker();
       iceRequest?.finish(null, '服务连接已断开');
       iceServers = null;
       updateConnectionStatus('disconnected');
@@ -263,6 +331,12 @@
         updateConnectionStatus('connected');
         enableCallControls(true);
         log('success', '设备注册成功: ' + (message.data || '无数据'));
+        renderDeviceSpeaker();
+        requestDeviceSpeaker();
+        break;
+
+      case 'speaker_state':
+        handleDeviceSpeaker(message);
         break;
 
       case 'ice_response':
@@ -652,6 +726,9 @@
         if (peer.connectionState === 'connected') {
           clearTimeout(connectTimer);
           updateCallStatus('connected', '通话中');
+          if (mediaTestRun?.peer !== peer) startMediaTest(peer);
+        } else if (peer.connectionState === 'disconnected' && mediaTestRun?.peer === peer) {
+          document.getElementById('mediaTestStatus').textContent = '语音链路暂时断开，等待恢复。';
         } else if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
           if (activePeer) sendSignaling({type:'bye', target:activePeer});
           closeCall('语音连接失败');
@@ -731,6 +808,7 @@
     remoteCandidates = [];
     activePeer = null;
     activeCallId = null;
+    stopMediaTest();
     if (pc) {
       pc.close();
       pc = null;
@@ -833,6 +911,70 @@
     audioContext = null;
     setAudioLevel('micMeter', 0);
     setAudioLevel('speakerMeter', 0);
+  }
+
+  function mediaInterval(current, previous, counter) {
+    if (!current || current.id !== previous?.id || !Number.isFinite(current[counter]) || !Number.isFinite(previous[counter])) return null;
+    const delta = current[counter] - previous[counter];
+    return Number.isFinite(delta) && delta >= 0 ? delta : null;
+  }
+
+  function renderMediaTest(stats, prior) {
+    const rows = [...stats.values()];
+    const audio = (type, counter) => rows.filter(row => row.type === type && (row.kind || row.mediaType) === 'audio')
+      .reduce((best, row) => !best || (row[counter] || 0) > (best[counter] || 0) ? row : best, null);
+    const inbound = audio('inbound-rtp', 'packetsReceived'), outbound = audio('outbound-rtp', 'packetsSent');
+    const transport = stats.get((inbound || outbound)?.transportId);
+    const pair = stats.get(transport?.selectedCandidatePairId);
+    const sent = mediaInterval(outbound, prior?.send, 'packetsSent'), received = mediaInterval(inbound, prior?.recv, 'packetsReceived');
+    const buffer = mediaInterval(inbound, prior?.recv, 'jitterBufferDelay');
+    const frames = mediaInterval(inbound, prior?.recv, 'jitterBufferEmittedCount');
+    const perSecond = (delta, elapsed) => delta !== null && elapsed > 0 ? delta * 1000 / elapsed : null;
+    const show = (id, value, unit) => {
+      document.getElementById(id).textContent = Number.isFinite(value) && value >= 0 ? `${Math.round(value)} ${unit}` : '—';
+    };
+    show('mediaRtt', pair?.currentRoundTripTime * 1000, 'ms');
+    show('mediaBuffer', frames > 0 && buffer !== null ? buffer * 1000 / frames : null, 'ms');
+    show('mediaSendRate', perSecond(sent, outbound?.timestamp - prior?.send?.timestamp), '包/秒');
+    show('mediaRecvRate', perSecond(received, inbound?.timestamp - prior?.recv?.timestamp), '包/秒');
+    return {send:outbound, recv:inbound};
+  }
+
+  function startMediaTest(peer) {
+    stopMediaTest();
+    for (const id of ['mediaRtt', 'mediaBuffer', 'mediaSendRate', 'mediaRecvRate']) document.getElementById(id).textContent = '—';
+    document.getElementById('mediaTest').dataset.state = 'live';
+    document.getElementById('mediaTestStatus').textContent = '正在等待语音数据…';
+    const run = mediaTestRun = {peer, previous:null, timer:null, sampled:false};
+    async function sample() {
+      if (mediaTestRun !== run) return;
+      if (peer.connectionState === 'connected') {
+        try {
+          const stats = await peer.getStats();
+          if (mediaTestRun !== run) return;
+          if (peer.connectionState === 'connected') {
+            run.previous = renderMediaTest(stats, run.previous);
+            run.sampled ||= !!(run.previous.recv || run.previous.send);
+            document.getElementById('mediaTestStatus').textContent = run.sampled ? '通话中 · 每两秒更新' : '正在等待语音数据…';
+          }
+        } catch {
+          if (mediaTestRun !== run) return;
+          document.getElementById('mediaTestStatus').textContent = '暂时读不到浏览器通话统计。';
+        }
+      } else {
+        run.previous = null;
+      }
+      run.timer = setTimeout(sample, 2000);
+    }
+    void sample();
+  }
+
+  function stopMediaTest() {
+    if (!mediaTestRun) return;
+    clearTimeout(mediaTestRun.timer);
+    document.getElementById('mediaTest').dataset.state = 'ended';
+    document.getElementById('mediaTestStatus').textContent = mediaTestRun.sampled ? '已结束 · 保留上一次采样' : '已结束 · 无语音数据';
+    mediaTestRun = null;
   }
 
   function matchesCall(message) {
@@ -1542,6 +1684,13 @@
     document.getElementById('localDeviceId').value = target === demoDevice ? defaultWebId : 'web_client_001';
     loadFromLocalStorage(Boolean(target));
     if (target) document.getElementById('targetDeviceId').value = target;
+    document.getElementById('targetDeviceId').addEventListener('input', () => {
+      resetDeviceSpeaker();
+    });
+    document.getElementById('btnDeviceSpeaker').addEventListener('click', () => {
+      requestDeviceSpeaker(speakerMuted === null ? undefined : !speakerMuted);
+    });
+    renderDeviceSpeaker();
     setupAutoSave();
     connectWebSocket();
     initRadar();

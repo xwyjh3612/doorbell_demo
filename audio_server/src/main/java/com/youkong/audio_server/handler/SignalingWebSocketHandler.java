@@ -120,6 +120,14 @@ public class SignalingWebSocketHandler extends TextWebSocketHandler {
             String client=sessionManager.getDeviceId(sessionId);
             if(client==null){sendErrorMessage(session,"请先注册接听账号");return;}
             message.setFrom(client);
+            if ("speaker_control".equals(type)) {
+                if (sessionManager.joinedDemo(sessionId, target)) {
+                    mqttSignalingService.demoSpeakerControl(sessionId, message);
+                } else {
+                    sendErrorMessage(session, "此会话不能控制该设备的扬声器");
+                }
+                return;
+            }
             if("alert_history".equals(type)){
                 if(!DispatchAlerts.valid(target))return;
                 SignalingMessage response=new SignalingMessage();response.setType("alert_history");response.setFrom(target);

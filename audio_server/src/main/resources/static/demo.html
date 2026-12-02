@@ -11,15 +11,20 @@
     main{width:min(100%,560px);padding:clamp(26px,7vw,56px);background:#112237;border:1px solid #224257;border-radius:24px}
     h1{margin:0;font-size:clamp(32px,7vw,48px);line-height:1.2}
     p{margin:20px 0 28px;color:#b5c7d9;font-size:17px;line-height:1.8}
+    .actions{display:flex;flex-wrap:wrap;gap:12px}
     a{display:inline-flex;align-items:center;min-height:48px;padding:0 20px;border-radius:12px;background:#43e2c7;color:#06292d;font-weight:650;text-decoration:none}
+    a.secondary{background:transparent;border:1px solid #51938d;color:#9ff2e5}
     a:focus-visible{outline:3px solid white;outline-offset:4px}
   </style>
 </head>
 <body>
   <main>
     <h1>语音对讲 App</h1>
-    <p>用手机呼叫 4G 对讲设备，或接听设备来电，进行双向语音通话。</p>
-    <a href="/apks/voice-intercom-demo.apk?v=0.12">下载安卓 App</a>
+    <p>用手机呼叫语音对讲设备或接听来电。支持 4G 和 Wi-Fi 设备；Wi-Fi 版可在 App 中用蓝牙配网。</p>
+    <div class="actions">
+      <a href="/apks/voice-intercom-demo.apk?v=0.19">下载安卓 App</a>
+      <a class="secondary" href="https://voice.2811.top/index2.html?device=189833342344184">网页测试</a>
+    </div>
   </main>
 </body>
 </html>
