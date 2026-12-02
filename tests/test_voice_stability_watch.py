@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -78,6 +79,34 @@ class SerialMaintenanceTest(unittest.TestCase):
         self.poll(118, connected=True, lines=[reboot])
         self.assertEqual([i['reason'] for i in self.watch.state['issues']],
                          ['Brownout detector was triggered', 'rst:0x1 (POWERON)'])
+
+
+class QueueDeliveryTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.watch = watch_module.Watch(SimpleNamespace(
+            state_dir=Path(directory.name), adopt=None, firmware='a' * 64, review_minutes=60,
+            hours=10, android_serial=None, thread='test', long_minutes=30, codex='codex.ps1'))
+        self.addCleanup(self.watch.lock.close)
+
+    def test_explicit_daemon_rejection_retries_once_without_duplicate(self):
+        failed = subprocess.CompletedProcess([], 1, watch_module.DAEMON_QUEUE_ERROR + b'\n')
+        queued = subprocess.CompletedProcess([], 0, b'Queued message\n')
+        with patch.object(subprocess, 'run', side_effect=[failed, queued]) as run:
+            self.assertEqual('queued', self.watch.enqueue('one', 'test'))
+            self.watch.enqueue('one', 'test')
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0].args[0] + ['--remote', 'unix://'], run.call_args.args[0])
+
+    def test_timeout_is_not_retried_and_group_is_marked_failed(self):
+        self.watch.issue('test', 'first failure')
+        self.watch.issue('test', 'second failure')
+        with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('codex', 30)) as run:
+            self.watch.review(100)
+            self.watch.review(3700)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(['failed', 'failed'], [i['status'] for i in self.watch.state['queue'].values()])
 
 
 if __name__ == '__main__':

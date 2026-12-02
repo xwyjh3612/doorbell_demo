@@ -26,6 +26,7 @@ BRIDGE = 'http://127.0.0.1:18892/'
 POLL = 8
 MAX_GAP = 90
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
+DAEMON_QUEUE_ERROR = b'cannot queue through an embedded app server while a local app-server daemon is running'
 RESET_BANNER = re.compile(r'\brst:0x')
 CRASH = re.compile(r'Guru Meditation|Brownout detector|Interrupt wdt timeout|Entering gdb stub')
 FAULT = re.compile(r'Ringbuffer.*full|Cannot start peer worker|Failed to allocate memory|Error create task.*afe_open|VOICE_AFE: start result=-|网络状态: 已断开|wifi:state:.*-> init')
@@ -182,12 +183,22 @@ class Watch:
             args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', *args]
         try:
             with (self.home / 'queue.log').open('ab') as log:
-                result = subprocess.run(args, cwd=ROOT, stdout=log, stderr=log, timeout=30,
-                                        creationflags=CREATION_FLAGS)
+                def submit(argv):
+                    result = subprocess.run(argv, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            timeout=30, creationflags=CREATION_FLAGS)
+                    log.write(result.stdout)
+                    return result
+
+                result = submit(args)
+                if result.returncode and DAEMON_QUEUE_ERROR in result.stdout:
+                    # This error is returned before delivery. Retry once against
+                    # the existing local daemon without starting another server.
+                    result = submit([*args, '--remote', 'unix://'])
             attempts[key]['status'] = 'queued' if result.returncode == 0 else f'failed:{result.returncode}'
         except (OSError, subprocess.TimeoutExpired):
             attempts[key]['status'] = 'failed'
         self.save()
+        return attempts[key]['status']
 
     def review(self, now):
         fresh = [i for i in self.state['issues'] if i['key'] not in self.state['queue']]
@@ -206,7 +217,11 @@ class Watch:
             key = fresh[0]['key']
             for i in fresh[1:8]:
                 self.state['queue'][i['key']] = {'status': 'bundled', 'at': stamp(now), 'with': key}
-            self.enqueue(key, text)
+            status = self.enqueue(key, text)
+            if status != 'queued':
+                for i in fresh[1:8]:
+                    self.state['queue'][i['key']]['status'] = status
+                self.save()
 
     def poll_console(self, now):
         # Maintenance is only safe to treat as planned after the caller exits.
