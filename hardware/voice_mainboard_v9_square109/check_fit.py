@@ -10,6 +10,7 @@ from build_candidate import BATTERY, HOLES, OUT, OX, OY, PCB, SPEAKER, TOP_NPTH,
 
 SHELL = (-11.5, -13., 120.5, 120.5, 25.)   # Reference outline estimated from the listing.
 BUTTONS = ((12.5, 21.5), (54.5, 21.5), (96.5, 21.5))
+BUTTON_LABELS = ('CALL', 'SOS', 'END')
 SUPPORTS = (((11, 64), (1, 65), (0, 109)), ((103, 64), (108, 65), (109, 109)))
 SUPPORT_R = 4.2
 EXTRA_RADIAL_SPACE = 1.5  # Design allowance in front projection, not measured.
@@ -109,7 +110,9 @@ def check(b, outline_pts):
         support_to_reference_outline_mm=round(-max(map(signed_distance_to_shell, rail_pts))-SUPPORT_R, 2),
         support_to_projected_battery_mm=round(min(rect_dist(q, BATTERY) for q in rail_pts)-SUPPORT_R, 2),
         support_to_projected_speaker_mm=round(min(math.dist(q, SPEAKER[:2]) for q in rail_pts)-SUPPORT_R-nominal_r, 2),
-        buttons_mm=BUTTONS, mounting_centres_mm=HOLES,
+        buttons_mm=BUTTONS, buttons_from_front=list(zip(BUTTON_LABELS, BUTTONS)),
+        cord_exit='existing round shell opening; diameter and internal bracket clearance to measure on actual shell',
+        mounting_centres_mm=HOLES,
     )
     boxes = {}
     for f in b.GetFootprints():
@@ -177,7 +180,7 @@ def svg(b, path, data):
             page.append(f'<circle cx="{cx}" cy="{cy}" r="1.6" fill="white" stroke="#195e49" stroke-width=".26"/>')
             if ref in ('H3','H4'):
                 page.append(f'<text x="{cx}" y="{cy+5.5}" text-anchor="middle" class="small">{ref}</text>')
-        labels = {'J1': ('5 V IN (J1)', 3, 4), 'J17': ('CALL (J17)', 0, 5.5),
+        labels = {'J1': ('5 V IN (J1)', 3, 4), 'J24': ('KEY HARNESS (J24)', 0, 4.5),
                   'J18': ('TTL (J18)', 0, 5.5), 'J15': ('SPK (J15)', -1, 4.5),
                   'J14': ('MIC (J14)', -1, 4.5), 'J23': ('BAT (J23)', 3, -4),
                   'J16': ('RADAR (J16)', -1, -2), 'J11': ('LTE antenna', 0, -4),
@@ -185,8 +188,8 @@ def svg(b, path, data):
         if ref in labels:
             title, dx, dy = labels[ref]
             page.append(f'<circle cx="{cx}" cy="{cy}" r=".77" fill="#195e49"/><text x="{cx+dx}" y="{cy+dy}" text-anchor="middle" class="small">{title}</text>')
-    for i, (cx, cy) in enumerate(BUTTONS):
-        page.append(f'<circle cx="{cx}" cy="{cy}" r="2.8" fill="white" fill-opacity=".85" stroke="#805c2b" stroke-width=".32" stroke-dasharray="1 .55"/><text x="{cx}" y="{cy+1}" class="small" text-anchor="middle">{i+1}</text>')
+    for label, (cx, cy) in zip(BUTTON_LABELS, BUTTONS):
+        page.append(f'<circle cx="{cx}" cy="{cy}" r="2.8" fill="white" fill-opacity=".85" stroke="#805c2b" stroke-width=".32" stroke-dasharray="1 .55"/><text x="{cx}" y="{cy+5.9}" class="small" text-anchor="middle">{label}</text>')
     page.append('''<text x="54.5" y="50" text-anchor="middle">100 × 75 mm board body · two new top mounting ears</text>
 <rect x="-27" y="126" width="6" height="3.1" fill="#dceee2" stroke="#195e49" stroke-width=".26"/><text x="-18" y="128.7">PCB</text>
 <rect x="4" y="126" width="6" height="3.1" fill="#c0b5d8"/><text x="13" y="128.7">Rear brackets</text>
@@ -194,7 +197,8 @@ def svg(b, path, data):
 <circle cx="111.5" cy="127.4" r="1.5" fill="white" stroke="#805c2b" stroke-width=".25"/><text x="116" y="128.7">Button stems</text>
 <path d="M -27 145 V 140 H 73 V 145 M -17 140 v 3 m 10 -3 v 3 m 10 -3 v 3 m 10 -3 v 3 m 10 -3 v 5 m 10 -5 v 3 m 10 -3 v 3 m 10 -3 v 3 m 10 -3 v 3" fill="none" stroke="#172b39" stroke-width=".3"/>
 <text x="-27" y="150" class="small">0</text><text x="23" y="150" class="small" text-anchor="middle">50</text><text x="73" y="150" class="small" text-anchor="end">100 mm</text>
-<text x="-27" y="157">Check ruler before using. Confirm shell ribs, screw sizes and all height clearances with actual parts.</text>
+<text x="-27" y="155" class="small">Pull cord: use the existing round shell opening. The opening diameter and bracket position require a physical fit check.</text>
+<text x="-27" y="159" class="small">Check ruler before using. Confirm shell ribs, screw sizes and all height clearances with actual parts.</text>
 </svg>''')
     def text_style(match):
         attrs = match[1]

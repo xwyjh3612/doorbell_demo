@@ -1,5 +1,5 @@
 {
-  "pcb_sha256": "aa37cd1da7de97041c2764a370b30dba346570c5c7d10b35952a8e43f19026b9",
+  "pcb_sha256": "22235bb4fa439f91964031615df1fa933134546f785c6289064c03e666b153d9",
   "status": "listing-drawing XY only; no verified Z stack or physical fit",
   "pcb_origin_mm": [
     7.0,
@@ -44,6 +44,30 @@
       21.5
     ]
   ],
+  "buttons_from_front": [
+    [
+      "CALL",
+      [
+        12.5,
+        21.5
+      ]
+    ],
+    [
+      "SOS",
+      [
+        54.5,
+        21.5
+      ]
+    ],
+    [
+      "END",
+      [
+        96.5,
+        21.5
+      ]
+    ]
+  ],
+  "cord_exit": "existing round shell opening; diameter and internal bracket clearance to measure on actual shell",
   "mounting_centres_mm": [
     [
       0,

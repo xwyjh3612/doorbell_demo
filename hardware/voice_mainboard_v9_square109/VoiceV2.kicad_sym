@@ -1527,4 +1527,25 @@
       (property "Footprint" "Capacitor_SMD:C_0603_1608Metric" (at 0 0 0) (effects (font (size 1 1)) hide))
       (symbol "C74_0_1" (rectangle (start -5.08 5.08) (end 5.08 -5.08) (stroke (width .254) (type default)) (fill (type background))))
       (symbol "C74_1_1" (pin passive line (at -7.62 1.27 0) (length 2.54) (name "1" (effects (font (size 1 1)))) (number "1" (effects (font (size 1 1))))) (pin passive line (at -7.62 -1.27 0) (length 2.54) (name "2" (effects (font (size 1 1)))) (number "2" (effects (font (size 1 1)))))))
+
+(symbol "VBAT_Storage_220u" (pin_names (offset 0) hide) (pin_numbers hide) (in_bom yes) (on_board yes)
+      (property "Reference" "C" (at 3.81 2.54 0) (effects (font (size 1.27 1.27)) (justify left)))
+      (property "Value" "220u 6.3V" (at 3.81 0 0) (effects (font (size 1.27 1.27)) (justify left)))
+      (property "Footprint" "Capacitor_SMD:CP_Elec_6.3x4.5" (at 0 0 0) (effects (font (size 1 1)) hide))
+      (symbol "VBAT_Storage_220u_0_1"
+        (polyline (pts (xy -2.03 0.76) (xy 2.03 0.76)) (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -2.03 -0.76) (xy 2.03 -0.76)) (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -2.54 1.78) (xy -1.02 1.78)) (stroke (width 0.18) (type default)) (fill (type none)))
+        (polyline (pts (xy -1.78 1.02) (xy -1.78 2.54)) (stroke (width 0.18) (type default)) (fill (type none))))
+      (symbol "VBAT_Storage_220u_1_1"
+        (pin passive line (at 0 3.81 270) (length 3.05) (name "+" (effects (font (size 1 1)))) (number "1" (effects (font (size 1 1)))))
+        (pin passive line (at 0 -3.81 90) (length 3.05) (name "-" (effects (font (size 1 1)))) (number "2" (effects (font (size 1 1)))))))
+
+(symbol "Panel_Keys_5p" (pin_names (offset 0.5)) (in_bom yes) (on_board yes)
+      (property "Reference" "J" (at 0 9.52 0) (effects (font (size 1.27 1.27))))
+      (property "Value" "SH 1.0 5P KEY HARNESS" (at 0 -9.52 0) (effects (font (size 1 1))))
+      (property "Footprint" "Connector_JST:JST_SH_BM05B-SRSS-TB_1x05-1MP_P1.00mm_Vertical" (at 0 0 0) (effects (font (size 1 1)) hide))
+      (symbol "Panel_Keys_5p_0_1" (rectangle (start -7.62 7.62) (end 7.62 -7.62)
+        (stroke (width 0.254) (type default)) (fill (type background))))
+      (symbol "Panel_Keys_5p_1_1" (pin passive line (at -10.16 5.08 0) (length 2.54) (name "CALL" (effects (font (size 1 1)))) (number "1" (effects (font (size 1 1))))) (pin passive line (at -10.16 2.54 0) (length 2.54) (name "SOS" (effects (font (size 1 1)))) (number "2" (effects (font (size 1 1))))) (pin passive line (at -10.16 0.00 0) (length 2.54) (name "END" (effects (font (size 1 1)))) (number "3" (effects (font (size 1 1))))) (pin passive line (at -10.16 -2.54 0) (length 2.54) (name "CORD" (effects (font (size 1 1)))) (number "4" (effects (font (size 1 1))))) (pin passive line (at -10.16 -5.08 0) (length 2.54) (name "GND" (effects (font (size 1 1)))) (number "5" (effects (font (size 1 1)))))))
 )

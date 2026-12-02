@@ -26,13 +26,16 @@
 <main>
   <header>
     <h1>语音对讲主板 V9</h1>
-    <p>109 × 109 mm 方壳孔距 · 100 × 75 mm 板体 · 两层板</p>
+    <p>109 × 109 mm 方壳孔距 · 100 × 75 mm 板体 · 两层铜、单面贴片 · ML307C-DL</p>
+    <p>正面从左到右：普通呼叫、紧急呼叫、挂断。拉绳从壳体圆孔引出，四路接到主板 J24。</p>
     <nav>
       <a href="../README.md">装配说明</a>
       <a href="../voice_mainboard_v9_square109.kicad_pcb">KiCad PCB</a>
       <a href="../lower-supports.scad">下托架模型</a>
       <a href="fit-check.json">尺寸核查</a>
       <a href="drc.json">DRC 报告</a>
+      <a href="smt-placement.csv">单面贴片坐标</a>
+      <a href="vbat-simulation.json">4G 电源仿真</a>
     </nav>
   </header>
   <section class="template">
@@ -42,7 +45,7 @@
   </section>
   <section class="preview">
     <h2>主板 3D 预览</h2>
-    <p>两侧圆耳是新增的安装点。部分自定义器件缺少实体模型，图中的空焊盘不代表取消装配。</p>
+    <p>两侧圆耳是安装点。主板上沿的 C75、C76 各 220 µF，均和 4G 模组一起贴在正面。部分器件没有 3D 模型，空焊盘不代表取消装配。</p>
     <img class="pcb" src="board-3d.png" alt="有两个圆形安装耳的语音对讲主板">
     <p><a href="board-top.svg">查看走线和平面封装</a></p>
   </section>

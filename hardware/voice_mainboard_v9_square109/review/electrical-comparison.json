@@ -1,13 +1,36 @@
 {
   "base_sha256": "29d925c6b31feb91d0b6cc3382d35e30f8924876395e5f90c93ce270dcd04ce0",
-  "candidate_sha256": "aa37cd1da7de97041c2764a370b30dba346570c5c7d10b35952a8e43f19026b9",
-  "schematic_sha256": "25fdc7b71343ab6a8a239c7b07d19eea3c3c6ee92d0419da5f60c0fe1e436b4e",
-  "preserved_footprints": 150,
-  "preserved_trace_objects": 2470,
-  "preserved_zones": 10,
+  "candidate_sha256": "22235bb4fa439f91964031615df1fa933134546f785c6289064c03e666b153d9",
+  "schematic_sha256": "7328204a760d1a48737dc0e5598ca2f13b1f6024ed62b94787b69541051a9f3b",
+  "preserved_footprints": 143,
+  "preserved_trace_objects": 2454,
+  "refilled_zones": 10,
   "added_npth": [
     "H5",
     "H6"
   ],
-  "copper_layers": 2
+  "moved_parts": [
+    "C8",
+    "C74"
+  ],
+  "updated_references": [
+    "C74",
+    "C11",
+    "C12"
+  ],
+  "added_vbat_caps": [
+    "C75",
+    "C76"
+  ],
+  "added_track_objects": 76,
+  "added_panel_connector": "J24",
+  "panel_input_nets": [
+    "KEY_CALL_N",
+    "KEY_SOS_N",
+    "KEY_END_N",
+    "KEY_CORD_N"
+  ],
+  "removed_track_objects": 16,
+  "copper_layers": 2,
+  "component_side": "front"
 }

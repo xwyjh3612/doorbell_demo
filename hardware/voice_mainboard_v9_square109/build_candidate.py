@@ -7,6 +7,9 @@ import shutil
 
 import pcbnew as p
 
+from modem_vbat import CAPS, MOVED_PARTS, RETIRED_TRACKS, ROUTES, SILK, VIAS, add_to_board
+import panel_keys
+
 
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parent / 'voice_mainboard_v7'
@@ -95,19 +98,25 @@ def add_holes(board):
 def verify_preserved():
     old = p.LoadBoard(str(BASE_PCB))
     new = p.LoadBoard(str(PCB))
-    def fingerprints(b, original):
-        # KiCad's own serializer includes all pad geometry, links, traces/vias,
-        # rule areas and actual filled-zone polygons, including net assignments.
+    def fingerprints(items):
         plugin = p.PCB_IO_KICAD_SEXPR()
-        items = [*b.GetTracks(), *b.Zones(), *b.GetFootprints()]
-        return {str(i.m_Uuid.AsString()): str(plugin.Format(i)) for i in items
-                if not isinstance(i, p.FOOTPRINT) or i.GetReference() in original}
+        return {str(i.m_Uuid.AsString()): str(plugin.Format(i)) for i in items}
     refs = {f.GetReference() for f in old.GetFootprints()}
-    assert fingerprints(old, refs) == fingerprints(new, refs), 'Electrical CAD objects changed'
+    unchanged = refs - (MOVED_PARTS.keys() | SILK.keys() | {'U7', 'J17', 'C4'})
+    assert fingerprints(f for f in old.GetFootprints() if f.GetReference() in unchanged) == fingerprints(
+        f for f in new.GetFootprints() if f.GetReference() in unchanged)
+    previous_tracks = fingerprints(old.GetTracks())
+    tracks = fingerprints(new.GetTracks())
+    retired = RETIRED_TRACKS | panel_keys.RETIRED_TRACKS
+    assert previous_tracks.keys() - tracks.keys() == retired
+    assert all(tracks[k] == previous_tracks[k] for k in tracks.keys() & previous_tracks.keys())
+    added_tracks = len(tracks.keys() - previous_tracks.keys())
+    assert added_tracks == sum(len(route) - 1 for _, _, _, route in ROUTES) + sum(map(len, VIAS.values())) + len(panel_keys.routes())
     assert old.GetCopperLayerCount() == new.GetCopperLayerCount() == 2
-    assert file_hash(BASE / 'voice_mainboard_v7.kicad_sch') == file_hash(HERE / f'{NAME}.kicad_sch')
+    assert len(old.Zones()) == len(new.Zones())
     extra = {f.GetReference(): f for f in new.GetFootprints() if f.GetReference() not in refs}
-    assert set(extra) == {'H5', 'H6'}
+    assert set(extra) == {'H5', 'H6', 'J24', *CAPS}
+    assert all(f.GetLayer() == p.F_Cu for f in new.GetFootprints())
     for ref, (x, y) in zip(('H5', 'H6'), HOLES):
         fp = extra[ref]
         assert fp.GetPosition() == v(x-OX, y-OY)
@@ -116,8 +125,13 @@ def verify_preserved():
     OUT.mkdir(exist_ok=True)
     evidence = dict(base_sha256=file_hash(BASE_PCB), candidate_sha256=file_hash(PCB),
                     schematic_sha256=file_hash(HERE / f'{NAME}.kicad_sch'),
-                    preserved_footprints=len(refs), preserved_trace_objects=len(old.GetTracks()),
-                    preserved_zones=len(old.Zones()), added_npth=['H5', 'H6'], copper_layers=2)
+                    preserved_footprints=len(unchanged),
+                    preserved_trace_objects=len(old.GetTracks())-len(retired),
+                    refilled_zones=len(new.Zones()), added_npth=['H5', 'H6'],
+                    moved_parts=list(MOVED_PARTS), updated_references=list(SILK),
+                    added_vbat_caps=list(CAPS), added_track_objects=added_tracks,
+                    added_panel_connector='J24', panel_input_nets=[q[0] for q in panel_keys.KEYS],
+                    removed_track_objects=len(retired), copper_layers=2, component_side='front')
     (OUT / 'electrical-comparison.json').write_text(json.dumps(evidence, indent=2)+'\n', encoding='utf-8')
     print(json.dumps(evidence, indent=2))
 
@@ -144,6 +158,17 @@ def main():
             shape.SetEnd(v(*seg[1]))
         board.Add(shape)
     add_holes(board)
+    assert p.SaveBoard(str(PCB), board)
+    board = p.LoadBoard(str(PCB))
+    project_path = str(PCB.with_suffix('.kicad_pro'))
+    manager = p.GetSettingsManager()
+    assert manager.LoadProject(project_path)
+    board.SetProject(manager.GetProject(project_path))
+    board.SynchronizeNetsAndNetClasses(False)
+    add_to_board(board, PCB.with_suffix('.kicad_sch'), HERE / 'VoiceV2.kicad_sym')
+    panel_keys.add_to_board(board, PCB.with_suffix('.kicad_sch'), HERE / 'VoiceV2.kicad_sym')
+    board.BuildConnectivity()
+    assert p.ZONE_FILLER(board).Fill(board.Zones())
     assert p.SaveBoard(str(PCB), board)
     verify_preserved()
 
