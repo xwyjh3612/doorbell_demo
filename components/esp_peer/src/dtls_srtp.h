@@ -255,7 +255,7 @@ int dtls_srtp_decrypt_rtcp_packet(dtls_srtp_t *dtls_srtp, uint8_t *packet, int *
 
 
 /**
- * @brief  Deinitialize of DTLS SRTP
+ * @brief  Release the DTLS SRTP session and its owned resources
  *
  * @param[in]      dtls_srtp  DTLS SRTP instance
  */

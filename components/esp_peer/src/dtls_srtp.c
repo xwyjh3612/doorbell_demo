@@ -182,6 +182,14 @@ static int dtls_srtp_try_gen_cert(dtls_srtp_t *dtls_srtp)
     return 0;
 }
 
+static void dtls_srtp_free_cert(dtls_srtp_t *dtls_srtp)
+{
+    mbedtls_entropy_free(&dtls_srtp->entropy);
+    mbedtls_x509_crt_free(&dtls_srtp->cert);
+    mbedtls_pk_free(&dtls_srtp->pkey);
+    mbedtls_ctr_drbg_free(&dtls_srtp->ctr_drbg);
+}
+
 int dtls_srtp_gen_cert(void)
 {
 #ifdef DTLS_SIGN_ONCE
@@ -196,7 +204,11 @@ int dtls_srtp_gen_cert(void)
         already_signed = false;
     }
     int ret = dtls_srtp_try_gen_cert(dtls_srtp);
-    dtls_srtp_deinit(dtls_srtp);
+    if (ret != 0) {
+        dtls_srtp_free_cert(dtls_srtp);
+    }
+    // On success the certificate is kept in the shared signing cache.
+    media_lib_free(dtls_srtp);
     return ret;
 #else
     return -1;
@@ -268,17 +280,19 @@ char *dtls_srtp_get_local_fingerprint(dtls_srtp_t *dtls_srtp)
 
 void dtls_srtp_deinit(dtls_srtp_t *dtls_srtp)
 {
+    if (dtls_srtp == NULL) {
+        return;
+    }
     if (dtls_srtp->state == DTLS_SRTP_STATE_NONE) {
+        // SRTP initialization failed before any child resources were acquired.
+        media_lib_free(dtls_srtp);
         return;
     }
     mbedtls_ssl_free(&dtls_srtp->ssl);
     mbedtls_ssl_config_free(&dtls_srtp->conf);
 
     if (already_signed == false) {
-        mbedtls_entropy_free(&dtls_srtp->entropy);
-        mbedtls_x509_crt_free(&dtls_srtp->cert);
-        mbedtls_pk_free(&dtls_srtp->pkey);
-        mbedtls_ctr_drbg_free(&dtls_srtp->ctr_drbg);
+        dtls_srtp_free_cert(dtls_srtp);
     }
 
     if (dtls_srtp->role == DTLS_SRTP_ROLE_SERVER) {
@@ -296,7 +310,7 @@ void dtls_srtp_deinit(dtls_srtp_t *dtls_srtp)
         media_lib_mutex_destroy(dtls_srtp->lock);
     }
     check_srtp(false);
-    dtls_srtp->state = DTLS_SRTP_STATE_NONE;
+    media_lib_free(dtls_srtp);
 }
 
 static void dtls_srtp_key_derivation(void *context, mbedtls_ssl_key_export_type secret_type,
