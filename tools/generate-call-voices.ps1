@@ -1,6 +1,8 @@
 param(
     [string]$Ffmpeg = 'F:/ffmpeg/bin/ffmpeg.exe',
-    [string]$Voice = 'Microsoft Huihui Desktop'
+    [string]$Voice = 'Microsoft Huihui Desktop',
+    [string]$BootVoice = 'Microsoft Zira Desktop',
+    [switch]$IncomingOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,12 +34,20 @@ function Write-Prompt($Name, $File, $Text, $SpokenText, $Pause) {
         sha256=(Get-FileHash -LiteralPath $aac -Algorithm SHA256).Hash.ToLower()}
 }
 
-# Pronounce the button label A as the English letter in the Mandarin voice.
-$voices = @(
-    (Write-Prompt incoming ring.aac '有对讲呼入，按 A 键接听。' '有对讲呼入，按诶键接听。' '0.75'),
-    (Write-Prompt outgoing_intro outgoing_intro.aac '已呼出。' '已呼出。' '0.14')
-)
+$prompt = [System.Speech.Synthesis.PromptBuilder]::new([Globalization.CultureInfo]::GetCultureInfo('zh-CN'))
+$prompt.StartVoice($Voice)
+$prompt.AppendText('有对讲呼入，按')
+$prompt.EndVoice()
+$prompt.StartVoice($BootVoice)
+$prompt.AppendText('boot')
+$prompt.EndVoice()
+$prompt.StartVoice($Voice)
+$prompt.AppendText('键接听。')
+$prompt.EndVoice()
+$voices = @(Write-Prompt incoming ring.aac '有对讲呼入，按 BOOT 键接听。' $prompt '0.75')
+if (-not $IncomingOnly) { $voices += Write-Prompt outgoing_intro outgoing_intro.aac '已呼出。' '已呼出。' '0.14' }
+$names = @($voices | ForEach-Object { $_.name })
 $records = @(Get-Content -LiteralPath (Join-Path $repo 'main/call-tones.json') -Raw | ConvertFrom-Json |
-    Where-Object { $_.name -notin @('incoming', 'outgoing_intro') })
+    Where-Object { $_.name -notin $names })
 ConvertTo-Json -InputObject @($voices + $records) -Depth 8 |
     Set-Content -LiteralPath (Join-Path $repo 'main/call-tones.json') -Encoding utf8

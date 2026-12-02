@@ -16,7 +16,14 @@
  */
 
 #include "otaupgrade.h"
+#include "sdkconfig.h"
+#if CONFIG_VOICE_WIFI_TRANSPORT
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "voice_wifi.h"
+#else
 #include "network_4g.h"
+#endif
 #include <esp_log.h>
 #include <esp_ota_ops.h>
 #include <esp_system.h>
@@ -42,6 +49,74 @@ static std::atomic_bool s_ota_in_progress{false};
 static char s_ota_url[256];
 static char s_ota_md5[33];
 
+#if CONFIG_VOICE_WIFI_TRANSPORT
+static bool download_wifi_update()
+{
+    if (!voice_wifi_ready()) return false;
+    const auto* partition = esp_ota_get_next_update_partition(nullptr);
+    if (!partition) return false;
+    esp_http_client_config_t cfg{};
+    cfg.url=s_ota_url; cfg.crt_bundle_attach=esp_crt_bundle_attach;
+    cfg.timeout_ms=15000; cfg.disable_auto_redirect=true;
+    auto client=esp_http_client_init(&cfg);
+    if (!client) return false;
+    esp_ota_handle_t upgrade{};
+    bool open=false, ok=false;
+    mbedtls_md5_context md5;
+    mbedtls_md5_init(&md5);
+    do {
+        if (esp_http_client_open(client,0)!=ESP_OK) break;
+        const auto len=esp_http_client_fetch_headers(client);
+        if (len<0 || len>partition->size || esp_http_client_get_status_code(client)!=200) break;
+        if (esp_ota_begin(partition,OTA_WITH_SEQUENTIAL_WRITES,&upgrade)!=ESP_OK) break;
+        open=true;
+        if (s_ota_md5[0] && mbedtls_md5_starts(&md5)!=0) break;
+        char bytes[2048];
+        size_t written=0;
+        bool stream_ok=true;
+        for (;;) {
+            const int n=esp_http_client_read(client,bytes,sizeof(bytes));
+            if (n<=0) { stream_ok=n==0 && esp_http_client_is_complete_data_received(client); break; }
+            if (written+n>partition->size || esp_ota_write(upgrade,bytes,n)!=ESP_OK ||
+                (s_ota_md5[0] && mbedtls_md5_update(&md5,reinterpret_cast<const unsigned char*>(bytes),n)!=0)) {
+                stream_ok=false; break;
+            }
+            written+=n;
+        }
+        if (!stream_ok || !written || (len>0 && written!=static_cast<uint64_t>(len))) break;
+        if (s_ota_md5[0]) {
+            unsigned char digest[16]; char hex[33];
+            if (mbedtls_md5_finish(&md5,digest)!=0) break;
+            for (int i=0;i<16;++i) snprintf(hex+2*i,3,"%02x",digest[i]);
+            if (strcmp(hex,s_ota_md5)!=0) break;
+        }
+        const auto err=esp_ota_end(upgrade);
+        open=false;
+        if (err!=ESP_OK) break;
+        esp_app_desc_t desc{};
+        if (esp_ota_get_partition_description(partition,&desc)!=ESP_OK || strncmp(desc.version,"wifi-",5)!=0) {
+            ESP_LOGW(TAG,"拒绝安装非 Wi-Fi 版 OTA 固件"); break;
+        }
+        ok=esp_ota_set_boot_partition(partition)==ESP_OK;
+    } while (false);
+    if (open) esp_ota_abort(upgrade);
+    mbedtls_md5_free(&md5);
+    esp_http_client_cleanup(client);
+    return ok;
+}
+
+static void ota_task(void *)
+{
+    if (download_wifi_update()) {
+        ESP_LOGI(TAG,"Wi-Fi OTA 校验通过，准备重启");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        esp_restart();
+    }
+    ESP_LOGE(TAG,"Wi-Fi OTA 升级失败，保留当前固件");
+    s_ota_in_progress=false;
+    vTaskDelete(nullptr);
+}
+#else
 // OTA 上下文结构
 struct OtaContext {
     esp_ota_handle_t ota_handle;
@@ -680,6 +755,8 @@ cleanup:
 
     vTaskDelete(NULL);
 }
+
+#endif
 
 void ota_start_upgrade(const char* url, const char* md5)
 {

@@ -87,6 +87,13 @@ ice_udp_command += ["-std=c++17", "-I", str(root / "main"),
 subprocess.run(ice_udp_command, check=True, cwd=root)
 subprocess.run([str(ice_udp_binary)], check=True, cwd=root, timeout=30)
 
+server_switch_binary = output / ("test_server_switch_policy.exe" if sys.platform == "win32" else "test_server_switch_policy")
+server_switch_command = ota_command[:2] if Path(compiler).stem == "zig" else ota_command[:1]
+server_switch_command += ["-std=c++17", "-I", str(root / "main"),
+                          str(root / "tests/host/test_server_switch_policy.cpp"), "-o", str(server_switch_binary)]
+subprocess.run(server_switch_command, check=True, cwd=root)
+subprocess.run([str(server_switch_binary)], check=True, cwd=root, timeout=30)
+
 radar_binary = output / ("test_radar_frame_parser.exe" if sys.platform == "win32" else "test_radar_frame_parser")
 radar_command = [compiler] + (["cc"] if Path(compiler).stem == "zig" else [])
 radar_command += ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(root / "main"),
@@ -179,8 +186,9 @@ def production_function(text, signature):
 
 network_source = (root / "main/network_4g.cpp").read_text(encoding="utf-8")
 for name, text, signature in (
-    ("mqtt_network_init_under_test.inc", network_source, "void initMqtt(){"),
+    ("mqtt_network_init_under_test.inc", network_source, "static bool connect_mqtt("),
     ("mqtt_network_get_under_test.inc", network_source, "Mqtt* GetMqttInstance() {"),
+    ("mqtt_reconnect_worker_under_test.inc", network_source, "static void reconnect_worker("),
     ("mqtt_connection_dispatch_under_test.inc", signaling_source, "static void dispatch_mqtt_connection(bool connected)\n{"),
     ("mqtt_connection_handler_under_test.inc", signaling_source, "static void mqtt_connection_handler(bool connected)\n{"),
     ("mqtt_setup_callbacks_under_test.inc", signaling_source, "static void setup_mqtt_callbacks(void)\n{"),
@@ -192,6 +200,14 @@ mqtt_command += ["-std=c++20", "-I", str(output), str(root / "tests/host/test_mq
 if sys.platform != "win32": mqtt_command.append("-pthread")
 subprocess.run(mqtt_command, check=True, cwd=root)
 subprocess.run([str(mqtt_binary)], check=True, cwd=root, timeout=30)
+
+retry_binary = output / ("test_network_retry_worker.exe" if sys.platform == "win32" else "test_network_retry_worker")
+retry_command = ota_command[:2] if Path(compiler).stem == "zig" else ota_command[:1]
+retry_command += ["-std=c++20", "-I", str(output), "-I", str(root / "main"),
+                  str(root / "tests/host/test_network_retry_worker.cpp"), "-o", str(retry_binary)]
+subprocess.run(retry_command, check=True, cwd=root)
+subprocess.run([str(retry_binary)], check=True, cwd=root, timeout=10)
+print("PASS: network worker retries with 4G online, rolls back, continues after BLE recovery, and waits for cellular readiness")
 
 main_source = (root / "main/main.cpp").read_text(encoding="utf-8")
 (output / "modem_restart_under_test.inc").write_text(

@@ -1,4 +1,5 @@
 """Stage the ML307C-DL USB voice test without changing the UART firmware tree."""
+import argparse
 import io
 import json
 import re
@@ -13,8 +14,12 @@ import yaml
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BUILD = ROOT / 'build'
-SOURCE = BUILD / 'ml307c-usb-voice-rebuild-src'
-OUTPUT = BUILD / 'ml307c-usb-voice-rebuild'
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--product', action='store_true', help='Use committed firmware sources at HEAD in a separate build.')
+parser.add_argument('--provisioning', action='store_true', help='Include BLE provisioning and use dedicated build output.')
+args = parser.parse_args()
+OUTPUT = BUILD / ('firmware-usb-platform' if args.provisioning else 'firmware-usb' if args.product else 'ml307c-usb-voice-rebuild')
+SOURCE = OUTPUT.with_name(OUTPUT.name + '-src')
 VENDOR = BUILD / 'esp-iot-solution-cellular'
 DRIVER = SOURCE / 'iot_usbh_rndis'
 PROFILE = HERE / 'voice_profile'
@@ -48,7 +53,12 @@ if git('-C', str(VENDOR), 'rev-parse', 'HEAD').decode().strip() != VENDOR_VERSIO
     raise RuntimeError('Unexpected Espressif driver version')
 firmware_paths = ['CMakeLists.txt', 'sdkconfig.defaults', 'sdkconfig.defaults.esp32s3',
                   'partitions.csv', 'dependencies.lock', 'main', 'components', 'common']
-with zipfile.ZipFile(io.BytesIO(git('archive', '--format=zip', BASELINE, '--', *firmware_paths))) as source_archive:
+voice_commit = BASELINE
+if args.product:
+    if git('status', '--porcelain', '--untracked-files=normal', '--', 'sdkconfig', *firmware_paths):
+        raise RuntimeError('Commit firmware source changes before building the USB profile from HEAD')
+    voice_commit = git('rev-parse', 'HEAD').decode().strip()
+with zipfile.ZipFile(io.BytesIO(git('archive', '--format=zip', voice_commit, '--', *firmware_paths))) as source_archive:
     source_archive.extractall(SOURCE)
 vendor_components = VENDOR / 'components'
 shutil.copytree(vendor_components / 'usb/iot_usbh_rndis', DRIVER, dirs_exist_ok=True)
@@ -85,10 +95,14 @@ def udp(t):
          'int voice_usb_bind_socket(int fd);\n' + t)
     start = t.index('        AtModem *modem = Network4g::GetModemInstance();')
     end = t.index('        /* 接收回调', start)
-    t = t[:start] + '        conn->udp = std::make_unique<VoiceUsbUdp>(voice_usb_bind_socket);\n\n' + t[end:]
+    closing = '#endif\n' if '#endif' in t[start:end] else ''
+    t = t[:start] + '        conn->udp = std::make_unique<VoiceUsbUdp>(voice_usb_bind_socket);\n' + closing + '\n' + t[end:]
     t = replace(t, 'connect %s:%u failed", ip.c_str(), port',
                 'USB UDP connect %s:%u failed, errno=%d", ip.c_str(), port, conn->udp->GetLastError()')
-    t = replace(t, '    int next_id = 2;', '    mutable std::mutex lock_;')
+    if 'mutable std::mutex wifi_mutex;' in t:
+        t = replace(t, '    int next_id = 2;', '#endif\n    mutable std::mutex lock_;\n#if !CONFIG_VOICE_WIFI_TRANSPORT')
+    else:
+        t = replace(t, '    int next_id = 2;', '    mutable std::mutex lock_;')
     for method in ('int send(', 'int recv_any(', 'uint32_t next_control_wait(', 'void close_all('):
         start = t.index('    ' + method)
         body = t.index('{\n', start) + len('{\n')
@@ -96,9 +110,11 @@ def udp(t):
     t = replace(t, '使用4G通信，调用了udp_socket_open打开了', 'WebRTC media transport: USB RNDIS')
     start = t.index('    AtModem *m =', t.index('int udp_get_local_address('))
     end = t.index('\n}', start)
-    t = t[:start] + '    return voice_usb_local_address(addr->ipv4) ? 0 : -1;' + t[end:]
+    closing = '\n#endif' if '#endif' in t[start:end] else ''
+    t = t[:start] + '    return voice_usb_local_address(addr->ipv4) ? 0 : -1;' + closing + t[end:]
     start = t.index('    std::string ip_addr =', t.index('int ports_resolve_addr('))
     end = t.index('\n}', start)
+    closing = '\n#endif' if '#endif' in t[start:end] else ''
     return t[:start] + '''    unsigned char local[4];
     if (!voice_usb_local_address(local)) return -1;
     addrinfo hints{}, *answer = nullptr;
@@ -112,10 +128,13 @@ def udp(t):
     addr->port = 0;
     memcpy(addr->ipv4, &reinterpret_cast<sockaddr_in *>(answer->ai_addr)->sin_addr, 4);
     freeaddrinfo(answer);
-    return 0;''' + t[end:]
+    return 0;''' + closing + t[end:]
 
 
-update('main/network_4g.cpp', network)
+if args.product:
+    update('main/CMakeLists.txt', lambda t: t + '\ntarget_compile_definitions(${COMPONENT_LIB} PRIVATE VOICE_USB_MEDIA_RNDIS=1)\n')
+else:
+    update('main/network_4g.cpp', network)
 update('main/ml307_udp_socket.cc', udp)
 update('main/main.cpp', lambda t: replace(t, 'bclk=%d, ws=%d, dout=%d", 20, 19, 21',
                                          'bclk=%d, ws=%d, dout=%d", 15, 16, 7'))
@@ -123,14 +142,19 @@ update('main/main.cpp', lambda t: replace(t, 'bclk=%d, ws=%d, dout=%d", 20, 19, 
 # Apply the tested board profile to its pinned base configuration. Drop the
 # derived console key so Kconfig can recalculate it for the USB host setup.
 shutil.copyfile(PROFILE / 'partitions-preview.csv', SOURCE / 'partitions-preview.csv')
-config = git('show', f'{BASELINE}:sdkconfig').decode('utf-8')
+config = git('show', f'{voice_commit}:sdkconfig').decode('utf-8')
 config_key = re.compile(r'^(?:# )?(CONFIG_\w+)(?:=.*| is not set)$')
 overrides = {match[1]: line for line in (PROFILE / 'sdkconfig.usb').read_text(encoding='utf-8').splitlines()
              if (match := config_key.fullmatch(line))}
+if args.provisioning:
+    overrides.update({key: key + '=' + value for key, value in (
+        ('CONFIG_BT_ENABLED', 'y'), ('CONFIG_BT_NIMBLE_ENABLED', 'y'), ('CONFIG_BT_NIMBLE_MAX_CONNECTIONS','1'),
+        ('CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL','y'), ('CONFIG_BT_CTRL_BLE_MAX_ACT','2'))})
+    overrides['CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL'] = '# CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL is not set'
 replace_keys = overrides.keys() | {'CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED'}
 lines = [line for line in config.splitlines()
          if not ((match := config_key.fullmatch(line)) and match[1] in replace_keys)]
 OUTPUT.mkdir(exist_ok=True)
 (OUTPUT / 'sdkconfig').write_text('\n'.join([*lines, *overrides.values(), '']), encoding='utf-8', newline='\n')
-(OUTPUT / 'source.json').write_text(json.dumps({'voice_commit': BASELINE, 'driver_commit': VENDOR_VERSION}, indent=2), encoding='utf-8')
+(OUTPUT / 'source.json').write_text(json.dumps({'voice_commit': voice_commit, 'driver_commit': VENDOR_VERSION}, indent=2), encoding='utf-8')
 print(SOURCE)

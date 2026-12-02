@@ -6,8 +6,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "freertos/queue.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#if CONFIG_BT_NIMBLE_ENABLED && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+#include "freertos/idf_additions.h"
+#endif
 #if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
 #include "help_keyword.h"
 #endif
@@ -18,6 +23,48 @@ constexpr int kReadWaitMs = 40;
 constexpr int kStopWaitMs = 2000;
 constexpr int64_t kMaxAgeUs = 100000;
 const char *TAG = "LATEST_PCM";
+
+#if CONFIG_VOICE_WIFI_TRANSPORT
+constexpr size_t kAfeControlStack = 10 * 1024;
+struct AfeControlJob {
+    esp_capture_audio_src_if_t *source;
+    bool start;
+    SemaphoreHandle_t done;
+    esp_capture_err_t result;
+};
+QueueHandle_t afe_control = nullptr;
+
+void afe_control_task(void *)
+{
+    AfeControlJob *job;
+    for (;;) {
+        if (xQueueReceive(afe_control, &job, portMAX_DELAY) != pdTRUE) continue;
+        job->result = job->start ? job->source->start(job->source) : job->source->stop(job->source);
+        const auto level = job->result == ESP_CAPTURE_ERR_OK ? ESP_LOG_INFO : ESP_LOG_ERROR;
+        ESP_LOG_LEVEL(level, "VOICE_AFE",
+                      "%s result=%d internal_largest=%u stack_free=%u", job->start ? "start" : "stop",
+                      job->result, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                      (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+        xSemaphoreGive(job->done);
+    }
+}
+#endif
+
+esp_capture_err_t control_source(esp_capture_audio_src_if_t *source, bool start)
+{
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    if (afe_control) {
+        StaticSemaphore_t completion_storage;
+        AfeControlJob job{source, start, xSemaphoreCreateBinaryStatic(&completion_storage), ESP_CAPTURE_ERR_INTERNAL};
+        auto *request = &job;
+        xQueueSend(afe_control, &request, portMAX_DELAY);
+        xSemaphoreTake(job.done, portMAX_DELAY);
+        vSemaphoreDelete(job.done);
+        return job.result;
+    }
+#endif
+    return start ? source->start(source) : source->stop(source);
+}
 
 struct LatestSource {
     esp_capture_audio_src_if_t api{}; // Interface is the first member.
@@ -71,7 +118,11 @@ void drain(void *arg)
         vTaskDelay(1);
     }
     xSemaphoreGive(s->exited);
+#if CONFIG_BT_NIMBLE_ENABLED && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    vTaskDeleteWithCaps(nullptr);
+#else
     vTaskDelete(nullptr); // No accesses to s after the exit notification.
+#endif
 }
 
 esp_capture_err_t open(esp_capture_audio_src_if_t *p)
@@ -111,15 +162,24 @@ esp_capture_err_t start(esp_capture_audio_src_if_t *p)
 #if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
     if (!voice_help_capture_begin()) return ESP_CAPTURE_ERR_TIMEOUT;
 #endif
-    auto ret = s->source->start(s->source);
+    auto ret = control_source(s->source, true);
     // A failed source start can leave the codec open; hold the idle listener off
     // so that it cannot reopen that codec or remap the shared model underneath it.
     if (ret != ESP_CAPTURE_ERR_OK) return ret;
     s->started = true;
     s->running.store(true);
-    if (xTaskCreatePinnedToCore(drain, "AFE_FETCH", 8192, s, 16, nullptr, 0) != pdPASS) {
+#if CONFIG_BT_NIMBLE_ENABLED && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    // Keep this reader's stack in PSRAM like the capture feed task when BLE
+    // is built in. Priority, scheduling and the single-frame buffer stay the same.
+    const auto created = xTaskCreatePinnedToCoreWithCaps(drain, "AFE_FETCH", 8192, s, 16, nullptr, 0,
+                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const auto created = xTaskCreatePinnedToCore(drain, "AFE_FETCH", 8192, s, 16, nullptr, 0);
+#endif
+    if (created != pdPASS) {
+        ESP_LOGE(TAG, "Unable to allocate AFE reader task");
         s->running.store(false);
-        auto stop_ret = s->source->stop(s->source);
+        auto stop_ret = control_source(s->source, false);
 #if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
         if (stop_ret == ESP_CAPTURE_ERR_OK) voice_help_capture_end();
 #else
@@ -173,7 +233,7 @@ esp_capture_err_t stop(esp_capture_audio_src_if_t *p)
         ESP_LOGE(TAG, "AFE reader stop timeout; preserving live source resources");
         return ESP_CAPTURE_ERR_TIMEOUT;
     }
-    auto ret = s->source->stop(s->source);
+    auto ret = control_source(s->source, false);
     s->started = false;
 #if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
     if (ret == ESP_CAPTURE_ERR_OK) voice_help_capture_end();
@@ -193,6 +253,21 @@ esp_capture_err_t close(esp_capture_audio_src_if_t *p)
     // official source. Nothing can free buffers/semaphores under a live reader.
     return ret;
 }
+}
+
+extern "C" void voice_prepare_capture_control(void)
+{
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    if (afe_control) return;
+    afe_control = xQueueCreate(1, sizeof(AfeControlJob *));
+    if (!afe_control || xTaskCreate(afe_control_task, "voice_afe_ram", kAfeControlStack, nullptr, 10, nullptr) != pdPASS) {
+        if (afe_control) vQueueDelete(afe_control);
+        afe_control = nullptr;
+        ESP_LOGE("VOICE_AFE", "Unable to reserve internal AFE stack; using vendor task allocation");
+        return;
+    }
+    ESP_LOGI("VOICE_AFE", "Reserved internal AFE control stack: %u bytes", (unsigned)kAfeControlStack);
+#endif
 }
 
 extern "C" esp_capture_audio_src_if_t *voice_new_latest_pcm_src(esp_capture_audio_src_if_t *source)

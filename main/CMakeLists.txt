@@ -1,5 +1,11 @@
 set(voice_sources "main.cpp" "board.c" "media_sys.c" "webrtc_mqtt.c" "mqtt_signaling.cpp" "app_config.c"
- "network_4g.cpp" "ml307_udp_socket.cc" "door_bell_audio.c" "otaupgrade.cpp" "latest_pcm_audio_src.cpp")
+ "server_provisioning.cpp" "server_provisioning_ble.cpp" "door_bell_audio.c" "otaupgrade.cpp" "latest_pcm_audio_src.cpp")
+if(CONFIG_VOICE_WIFI_TRANSPORT)
+    list(APPEND voice_sources "voice_wifi.cpp" "voice_wifi_signaling.cpp")
+    set(voice_net_dependencies esp_http_server esp_http_client mqtt)
+else()
+    list(APPEND voice_sources "network_4g.cpp" "ml307_udp_socket.cc")
+endif()
 if(CONFIG_VOICE_RADAR_ENABLE)
     list(APPEND voice_sources "radar_presence.c" "radar_telemetry.cpp")
 endif()
@@ -19,7 +25,8 @@ endif()
 idf_component_register(SRCS ${voice_sources}
                        EMBED_TXTFILES "ring.aac" "outgoing.aac" "open.aac" "join.aac"
                        EMBED_FILES "outgoing_intro.aac" "connected_tone.pcm" ${voice_help_prompt}
-                       INCLUDE_DIRS ".")
+                       INCLUDE_DIRS "."
+                       PRIV_REQUIRES ${voice_net_dependencies})
 if(CONFIG_VOICE_WIFI_TRANSPORT)
     # Wrap the actual native sockets used by the prebuilt Wi-Fi peer agent.
     target_sources(${COMPONENT_LIB} PRIVATE "voice_wifi_ice.cpp")

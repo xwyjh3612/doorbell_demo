@@ -258,7 +258,7 @@ adec_handle_t adec_open(adec_cfg_t *cfg)
     if (cfg->boost_voice_playback && (adec->codec == AV_RENDER_AUDIO_CODEC_OPUS ||
         adec->codec == AV_RENDER_AUDIO_CODEC_G711A || adec->codec == AV_RENDER_AUDIO_CODEC_G711U)) {
         adec->speech_gain = VOICE_MAX_GAIN;
-        ESP_LOGI(TAG, "Call playback: quiet speech up to +18 dB, peak limit -2 dBFS");
+        ESP_LOGI(TAG, "Call playback: quiet speech up to +6 dB, peak limit about -3 dBFS");
     }
     adec->frame_info.sample_rate = cfg->audio_info.sample_rate;
     adec->frame_info.channel = cfg->audio_info.channel;

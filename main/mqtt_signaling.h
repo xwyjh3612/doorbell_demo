@@ -32,6 +32,7 @@ void mqtt_sig_reject_crossed_call(void);
 void mqtt_sig_cancel_negotiation(void); //取消旧协商，不发送信令
 void mqtt_sig_close_call(void); //挂断
 void mqtt_sig_restart(void); //重启
+void mqtt_sig_transport_ready(void);
 
 #ifdef __cplusplus
 }

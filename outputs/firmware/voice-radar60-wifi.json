@@ -1,0 +1,13 @@
+{
+  "app_offset": "0x10000",
+  "size": 2893376,
+  "status_indicator": false,
+  "built_at": "2026-12-01T14:00:38.7913403+08:00",
+  "transport": "wifi",
+  "radar": true,
+  "variant": "voice-radar60",
+  "radar60": true,
+  "power_monitor": false,
+  "note": "App image only. Verify device partitions and preserve NVS/OTA selection before flashing.",
+  "sha256": "7478103060e59b726733178faed29fe763ec3ceca9ee13944516f847a131a8e9"
+}

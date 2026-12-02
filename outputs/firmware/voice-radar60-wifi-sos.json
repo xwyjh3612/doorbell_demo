@@ -1,0 +1,9 @@
+{
+  "radar60": true,
+  "help_preview": true,
+  "ble_setup": true,
+  "sha256": "9ba659c090685aa5a15d8c8af76d9e43a09b5000c17cac9a4a1e474cde9711a7",
+  "size": 3218336,
+  "model_sha256": "dec3196aaadcf4e6305434462f5735e1148e5ddfe1f6a0696776d666f9066d34",
+  "transport": "wifi"
+}

@@ -1,6 +1,6 @@
 #include "status_indicator.h"
 #include "status_indicator_logic.h"
-#include "network_4g.h"
+#include "voice_signaling_transport.h"
 #include "driver/rmt_tx.h"
 #include "driver/rmt_encoder.h"
 #include "esp_timer.h"
@@ -50,7 +50,7 @@ void indicate(void *)
     for (;;) {
         // GetMqttInstance reads a published atomic pointer. The existing ML307
         // IsConnected reads its local atomic URC state; no AT/MQTT request.
-        Mqtt *mqtt = Network4g::GetMqttInstance();
+        Mqtt *mqtt = VoiceSignaling::GetMqttInstance();
         const auto selected = status_indicator_select(mqtt && mqtt->IsConnected(),
                                                        webrtc_get_call_state());
         const int64_t now = esp_timer_get_time() / 1000;

@@ -25,6 +25,7 @@
 #include "latest_pcm_audio_src.h"
 #include "media_sys.h"
 #include <stdatomic.h>
+#include <string.h>
 #if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
 #include "help_keyword.h"
 #endif
@@ -53,6 +54,19 @@ typedef struct {
 
 static capture_system_t capture_sys;
 static player_system_t  player_sys;
+static atomic_bool speaker_muted;
+
+void media_sys_set_speaker_muted(bool muted)
+{
+    if (atomic_exchange_explicit(&speaker_muted, muted, memory_order_relaxed) != muted) {
+        ESP_LOGI(TAG, "Speaker %s", muted ? "muted" : "unmuted");
+    }
+}
+
+bool media_sys_speaker_muted(void)
+{
+    return atomic_load_explicit(&speaker_muted, memory_order_relaxed);
+}
 
 enum { MUSIC_IDLE, MUSIC_PLAYING, MUSIC_STOPPING };
 static atomic_int     music_state;
@@ -117,6 +131,20 @@ static void mix_connected_tone(av_render_audio_frame_t *frame, const av_render_a
     }
 }
 
+static void quiet_playback(av_render_audio_frame_t *frame, const av_render_audio_frame_info_t *info, void *ctx)
+{
+    (void)info;
+    (void)ctx;
+    if (frame->size && media_sys_speaker_muted()) {
+        memset(frame->data, 0, frame->size);
+    }
+}
+
+static void prepare_call_playback(av_render_audio_frame_t *frame, const av_render_audio_frame_info_t *info, void *ctx)
+{
+    mix_connected_tone(frame, info, ctx);
+    quiet_playback(frame, info, ctx);
+}
 
 
 static int build_capture_system(void)
@@ -178,7 +206,7 @@ static int build_player_system()
         .fixed_clock = true,
         .play_handle = get_playback_handle(),
         .before_open = handoff_to_call_audio,
-        .prepare_pcm = mix_connected_tone,
+        .prepare_pcm = prepare_call_playback,
     };
     // Calls, incoming/outgoing rings and prompts share this playback device.
     // Its software volume is reapplied by esp_codec_dev_open on every stream.
@@ -201,7 +229,7 @@ static int build_player_system()
         .audio_raw_fifo_size = 4096,
         .audio_render_fifo_size = 6 * 1024,
         .video_raw_fifo_size = 0,  // 视频FIFO置0
-        .boost_voice_playback = false,
+        .boost_voice_playback = true,
         .allow_drop_data = false,
     };
     player_sys.player = av_render_open(&render_cfg);
@@ -212,7 +240,7 @@ static int build_player_system()
     // SDP can configure the call decoder while the device is still ringing.
     // The two decoders are independent; only one opens the physical output.
     i2s_cfg.before_open = NULL;
-    i2s_cfg.prepare_pcm = NULL;
+    i2s_cfg.prepare_pcm = quiet_playback;
     render_cfg.audio_render = av_render_alloc_i2s_render(&i2s_cfg);
     if (!render_cfg.audio_render) return -1;
     render_cfg.boost_voice_playback = false;

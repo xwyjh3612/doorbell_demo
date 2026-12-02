@@ -104,7 +104,23 @@ bool Ml307Mqtt::Connect(const std::string broker_address, int broker_port, const
         }
     }
 
-    if (broker_port == 8883) {
+    const auto id = std::to_string(mqtt_id_);
+    if (!at_uart_->SendCommand("AT+MQTTCFG=\"reconn\"," + id + ",0,20,0")) {
+        ESP_LOGW(TAG, "Modem retry configuration not supported");
+        if (platform_tls_) return false;
+    }
+    if (platform_tls_) {
+        if (broker_port != 8883 ||
+            !at_uart_->SendCommand("AT+MSSLCFG=\"auth\",1,1") ||
+            !at_uart_->SendCommand("AT+MSSLCFG=\"cert\",1,\"voice-ca.pem\"") ||
+            !at_uart_->SendCommand("AT+MSSLCFG=\"version\",1,3") ||
+            !at_uart_->SendCommand("AT+MSSLCFG=\"ignorestamp\",1,0") ||
+            !at_uart_->SendCommand("AT+MSSLCFG=\"negotime\",1,10") ||
+            !at_uart_->SendCommand("AT+MQTTCFG=\"ssl\"," + id + ",1,1")) {
+            ESP_LOGE(TAG, "Managed MQTT TLS configuration failed");
+            return false;
+        }
+    } else if (broker_port == 8883) {
         if (!at_uart_->SendCommand(std::string("AT+MQTTCFG=\"ssl\",") + std::to_string(mqtt_id_) + ",1")) {
             ESP_LOGE(TAG, "Failed to set MQTT to use SSL");
             return false;

@@ -6,6 +6,7 @@
 namespace Network4g {
     void init(void);
     void initMqtt(void);
+    bool SignalingAvailable(void);
     AtModem* GetModemInstance(void);
     Mqtt* GetMqttInstance(void);
     std::string resolveDomain(const char* domain);

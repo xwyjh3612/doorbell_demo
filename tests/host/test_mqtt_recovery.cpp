@@ -74,7 +74,7 @@ struct AtUart {
 #include "mqtt_client_under_test.inc"
 
 struct app_config_t {
-    std::string mqtt_host = "broker.invalid", mqtt_user = "test-client", mqtt_password = "test-user";
+    std::string mqtt_host = "broker.invalid", mqtt_user = "test-client", mqtt_password = "test-user", device_id="test-device";
     int mqtt_port = 1883;
 };
 app_config_t* app_config_get() { static app_config_t config; return &config; }
@@ -89,7 +89,9 @@ namespace Network4g {
     static std::unique_ptr<TestModem> modem = std::make_unique<TestModem>();
     static std::unique_ptr<Mqtt> mqtt;
     static std::atomic<Mqtt*> published_mqtt{nullptr};
+    static std::atomic<bool> bearer_ready{true};
     static std::mutex mqtt_init_mutex;
+    bool SignalingAvailable(){return true;}
     #include "mqtt_network_init_under_test.inc"
     #include "mqtt_network_get_under_test.inc"
 }
@@ -117,7 +119,9 @@ void mqtt_sig_restart() {
     assert(Network4g::GetMqttInstance()->Subscribe("down", 1));
 }
 void dispatch_mqtt_message(const std::string&, const std::string&) {}
+bool voice_server_management_message(const std::string&,const std::string&){return false;}
 #include "mqtt_connection_dispatch_under_test.inc"
+namespace VoiceSignaling = Network4g;
 #include "mqtt_connection_handler_under_test.inc"
 #include "mqtt_setup_callbacks_under_test.inc"
 static void drain() {
@@ -128,7 +132,7 @@ static void drain() {
 }
 
 int main() {
-    Network4g::initMqtt();
+    Network4g::connect_mqtt({},false);
     auto* client = Network4g::GetMqttInstance();
     auto uart = Network4g::modem->uart;
     assert(client && client->IsConnected());
@@ -163,7 +167,7 @@ int main() {
             (void)client->IsConnected();
         }
     });
-    auto recover = [] { for (unsigned i=0; i<100; ++i) Network4g::initMqtt(); };
+    auto recover = [] { for (unsigned i=0; i<100; ++i) Network4g::connect_mqtt({},true); };
     std::thread first(recover), second(recover);
     first.join(); second.join(); stop = true; reader.join();
     drain();

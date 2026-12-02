@@ -12,10 +12,18 @@
 #include <cstring>
 #include <string>
 
+#include "sdkconfig.h"
+#if CONFIG_VOICE_WIFI_TRANSPORT
+#include "voice_wifi.h"
+#include "voice_signaling_transport.h"
+#include "esp_mac.h"
+#else
 #include "at_modem.h"
 #include "network_4g.h"
 #include "ml307_udp_socket.h"
+#endif
 #include "otaupgrade.h"
+#include "server_provisioning.h"
 #include "webrtc_mqtt.h"
 
 
@@ -39,6 +47,7 @@ extern "C" {
 #include "app_config.h"
 #include "common.h"
 #include "esp_capture.h"
+#include "latest_pcm_audio_src.h"
 #if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
 #include "help_keyword.h"
 #endif
@@ -67,6 +76,9 @@ static struct {
 
 static char room_url[128];
 char server_url[64] = "https://webrtc.espressif.com";
+#if CONFIG_VOICE_WIFI_TRANSPORT
+static bool wifi_started = false;
+#endif
 
 // ------------------ Async Task Functions (Must be at namespace scope) ------------------
 
@@ -77,8 +89,12 @@ static void run_async_leave(void *arg) {
 
 static char* gen_room_id_use_mac() {
     static char room_mac[16];
-    uint8_t mac[6];
+    uint8_t mac[6]{};
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+#else
     network_get_mac(mac);
+#endif
     std::snprintf(room_mac, sizeof(room_mac) - 1, "esp_%02x%02x%02x", mac[3], mac[4], mac[5]);
     return room_mac;
 }
@@ -88,7 +104,11 @@ static void run_async_start(void *arg) {
     std::snprintf(room_url, sizeof(room_url), "%s/join/%s", server_url, room);
     ESP_LOGI(TAG, "Start to join in room %s", room);
     if (start_webrtc(room_url) == 0) {
+#if CONFIG_VOICE_WIFI_TRANSPORT
+        if (wifi_started && !VoiceSignaling::Start()) ESP_LOGE(TAG, "Wi-Fi MQTT worker unavailable");
+#else
         ESP_LOGW(TAG, "Please use browser to join in %s on %s/doorbell", room, server_url);
+#endif
     }
     media_lib_thread_destroy(nullptr);
 }
@@ -126,6 +146,7 @@ static int cmd_cli(int argc, char **argv) {
     return 0;
 }
 
+#if !CONFIG_VOICE_WIFI_TRANSPORT
 static int modem_cli(int argc, char **argv) {
     if (argc != 2 || std::strcmp(argv[1], "restart") != 0) {
         ESP_LOGI("MODEM_RECOVERY", "Usage: modem restart (idle only)");
@@ -154,6 +175,7 @@ static int modem_cli(int argc, char **argv) {
     voice_call_unlock();
     return 0;
 }
+#endif
 
 [[noreturn]] static int assert_cli(int argc, char **argv) {
     *(volatile int *)0 = 0;
@@ -172,10 +194,17 @@ static int sys_cli(int argc, char **argv) {
 }
 
 static int wifi_cli(int argc, char **argv) {
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    if (argc != 2 || std::strcmp(argv[1], "setup") != 0) return 1;
+    if (webrtc_get_call_state() != CALL_STATE_IDLE || ota_is_in_progress()) return 1;
+    voice_wifi_request_setup();
+    return 0;
+#else
     if (argc < 2) return -1;
     char *ssid = argv[1];
     char *password = (argc > 2) ? argv[2] : nullptr;
     return network_connect_wifi(ssid, password);
+#endif
 }
 
 static int server_cli(int argc, char **argv) {
@@ -243,11 +272,13 @@ static int capture_to_player_cli(int argc, char **argv) {
             .help = "Send command (ring etc)\n",
             .func = cmd_cli,
         },
+#if !CONFIG_VOICE_WIFI_TRANSPORT
         {
             .command = "modem",
             .help = "Restart ML307 after failed call: modem restart (idle only)\n",
             .func = modem_cli,
         },
+#endif
         {
             .command = "i",
             .help = "Show system status\r\n",
@@ -265,7 +296,11 @@ static int capture_to_player_cli(int argc, char **argv) {
         },
         {
             .command = "wifi",
+#if CONFIG_VOICE_WIFI_TRANSPORT
+            .help = "wifi setup: open the local Wi-Fi setup hotspot when idle",
+#else
             .help = "wifi ssid psw\r\n",
+#endif
             .func = wifi_cli,
         },
         {
@@ -364,6 +399,10 @@ static void capture_scheduler(const char *name, esp_capture_thread_schedule_cfg_
     cfg.core_id = schedule_cfg->core_id;
 
     schedule_cfg->stack_in_ext = true;
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    // The persistent Wi-Fi AFE control task already runs on an internal stack.
+    if (std::strcmp(name, "voice_afe_ram") == 0) schedule_cfg->stack_in_ext = false;
+#endif
     thread_scheduler(name, &cfg);
 
     schedule_cfg->stack_size = cfg.stack_size;
@@ -382,6 +421,7 @@ extern "C" int network_event_handler(bool connected) {
     return 0;
 }
 
+#if !CONFIG_VOICE_WIFI_TRANSPORT
 void new_4g(){
         ESP_LOGI(TAG, "开始检测4G网络");
     // 自动检测并初始化模组
@@ -413,11 +453,28 @@ void new_4g(){
     }
     
 }
+#endif
 
 // ------------------ Main Entry ------------------
 
 void app_main() {
     esp_log_level_set("*", ESP_LOG_INFO);
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    voice_prepare_capture_control();
+#endif
+#if CONFIG_BT_NIMBLE_ENABLED || CONFIG_VOICE_WIFI_TRANSPORT
+    // Preserve existing settings even if NVS initialization fails.
+    const auto nvs_status = nvs_flash_init();
+    if (nvs_status != ESP_OK) ESP_LOGW(TAG, "NVS not initialized: %s", esp_err_to_name(nvs_status));
+#endif
+    app_config_init();
+    voice_server_setup();
+    voice_server_ble_prepare();
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    const auto wifi_status = voice_wifi_start();
+    wifi_started = wifi_status == ESP_OK;
+    if (wifi_status != ESP_OK) ESP_LOGE(TAG, "Wi-Fi startup failed: %s", esp_err_to_name(wifi_status));
+#endif
     media_lib_add_default_adapter();
     esp_capture_set_thread_scheduler(capture_scheduler);
     media_lib_thread_set_schedule_cb(thread_scheduler);
@@ -425,9 +482,6 @@ void app_main() {
     //显示当前软件版本
     ESP_LOGI(TAG, "当前软件版本: %d", FIRMWARE_VERSION);
     
-    // 初始化配置（从 NVS 加载）
-    app_config_init();
-
 #if CONFIG_VOICE_STATUS_INDICATOR_ENABLE
     esp_err_t indicator_ret = status_indicator_start();
     if (indicator_ret != ESP_OK) {
@@ -460,7 +514,9 @@ void app_main() {
         ESP_LOGW(TAG, "USB observer task unavailable; continuing UART voice startup");
     }
 #endif
+#if !CONFIG_VOICE_WIFI_TRANSPORT
     new_4g();
+#endif
 
 
 
@@ -476,6 +532,9 @@ void app_main() {
     }
 #endif
     init_console();
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    voice_wifi_setup_key_init();
+#endif
     //network_init(WIFI_SSID, WIFI_PASSWORD, network_event_handler);
 
     

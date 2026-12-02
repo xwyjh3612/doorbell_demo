@@ -1,0 +1,13 @@
+{
+  "size": 2887408,
+  "built_at": "2026-12-01T13:58:18.1627902+08:00",
+  "note": "App image only. Verify device partitions and preserve NVS/OTA selection before flashing.",
+  "radar60": false,
+  "app_offset": "0x10000",
+  "variant": "voice",
+  "status_indicator": false,
+  "radar": false,
+  "sha256": "ae317bcf35de34f6e2f762378f74f4fd47a513f7f979ccc2f5e3aec950d41ebd",
+  "power_monitor": false,
+  "transport": "wifi"
+}

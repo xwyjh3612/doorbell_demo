@@ -17,7 +17,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "model_path.h"
-#include "network_4g.h"
+#include "voice_signaling_transport.h"
 #include "otaupgrade.h"
 #include "webrtc_mqtt.h"
 
@@ -252,7 +252,7 @@ void recognition_task(void *)
             continue;
         }
         ++confirmations;
-        Mqtt *mqtt = Network4g::GetMqttInstance();
+        Mqtt *mqtt = VoiceSignaling::GetMqttInstance();
         if (!live_at_wake || !armed.load() || !idle()) {
             ESP_LOGI(TAG, "Confirmed score=%.3f; call skipped: log-only, disarmed or busy", (double)reply.probability);
         } else if (!mqtt || !mqtt->IsConnected()) {

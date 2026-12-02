@@ -14,7 +14,7 @@ int main(void)
         int gain = VOICE_MAX_GAIN;
         for (int i = 0; i < 320; ++i) pcm[i] = i % 2 ? -1200 : 1200;
         voice_level_mono(pcm, 320, rate, &gain);
-        assert(pcm[0] == 9600 && pcm[319] == -9600);
+        assert(pcm[0] == 2400 && pcm[319] == -2400);
 
         // The transient can land anywhere, including the very first sample.
         for (int pos = 0; pos < 32; ++pos) {
@@ -29,11 +29,11 @@ int main(void)
             voice_level_mono(pcm, 320, rate, &gain);
             if (!n) assert(pcm[0] < 1300 && gain > after_peak && gain < VOICE_MAX_GAIN);
         }
-        assert(gain == VOICE_MAX_GAIN && pcm[319] == 8 * 1234);
+        assert(gain == VOICE_MAX_GAIN && pcm[319] == 2 * 1234);
         for (int i = 0; i < 320; ++i) pcm[i] = 0;
         voice_level_mono(pcm, 320, rate, &gain);
         for (int i = 0; i < 320; ++i) assert(pcm[i] == 0);
     }
-    puts("Quiet speech +18.06 dB; transients bounded; release recovers; silence preserved.");
+    puts("Quiet speech +6.02 dB; transients bounded; release recovers; silence preserved.");
     return 0;
 }

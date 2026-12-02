@@ -3,6 +3,8 @@
 - `voice.bin`：基础语音版，关闭可选人体存在雷达，不编译雷达接收模块。
 - `voice-radar.bin`：语音＋R24D人体存在检测版，UART2、GPIO6接收、115200，GPIO8不驱动。
 - `voice-radar60.bin`：语音＋R60ABD1 60GHz版，增加呼吸、心率、体动及距离，接线同24G版。
+- `voice-wifi.bin`：适用于 ESP32-S3 8 MB Flash 的 Wi-Fi 语音对讲版。用当前代码构建后，可用 App 直接蓝牙配网，也可用设备热点。构建命令 `./tools/build-firmware.ps1 -VoiceTransport WiFi`，见 [Wi-Fi 固件与配网](../../docs/语音对讲Wi-Fi配网.md)。
+- `voice-radar60-wifi-sos.bin`：16 MB 开发板测试版，保留 60 GHz 雷达及本地语音呼救预览，要求设备已装有对应模型分区。配网提交后不用短按 BOOT。
 - 对应JSON：编译时间、应用镜像长度、SHA256及变体配置。
 
 2026-11-20 BOOT 接听更新：待机短按 BOOT/GPIO0 呼出，设备来电时短按接听；连接中和通话中忽略按键。消抖及松开重按保护避免重复触发，接听沿用原 `cmd answer` 路径。当前设备的 60GHz 版本已按此逻辑重新构建；其他变体如需此功能应使用当前源代码重新构建。

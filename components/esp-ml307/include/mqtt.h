@@ -15,6 +15,7 @@ public:
     virtual bool Subscribe(const std::string topic, int qos = 0) = 0;
     virtual bool Unsubscribe(const std::string topic) = 0;
     virtual bool IsConnected() = 0;
+    virtual void RequirePlatformTls() {}
 
     virtual void OnConnected(std::function<void()> callback) { on_connected_callback_ = std::move(callback); }
     virtual void OnDisconnected(std::function<void()> callback) { on_disconnected_callback_ = std::move(callback); }

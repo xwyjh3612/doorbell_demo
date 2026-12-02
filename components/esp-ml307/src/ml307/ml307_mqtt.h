@@ -27,6 +27,7 @@ public:
     bool Subscribe(const std::string topic, int qos = 0);
     bool Unsubscribe(const std::string topic);
     bool IsConnected();
+    void RequirePlatformTls() override { platform_tls_ = true; }
     int GetLastError() override;
     void OnConnected(std::function<void()> callback) override;
     void OnDisconnected(std::function<void()> callback) override;
@@ -40,6 +41,7 @@ private:
     EventGroupHandle_t event_group_handle_;
     std::string message_payload_;
     std::atomic<int> last_error_{0};
+    bool platform_tls_ = false;
     std::mutex callback_mutex_;
 
     std::list<UrcCallback>::iterator urc_callback_it_;

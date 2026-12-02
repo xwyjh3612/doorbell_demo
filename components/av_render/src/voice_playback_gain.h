@@ -4,8 +4,8 @@
 #include <stdint.h>
 
 // Work on the decoder's current mono PCM frame: no lookahead queue or allocation.
-// Q12 gain: up to +18 dB for quiet speech, with 2 dB of digital peak headroom.
-enum { VOICE_UNITY = 4096, VOICE_MAX_GAIN = 8 * VOICE_UNITY, VOICE_PEAK = 26000 };
+// Q12 gain: up to +6 dB for quiet speech. Leave headroom for the connected tone.
+enum { VOICE_UNITY = 4096, VOICE_MAX_GAIN = 2 * VOICE_UNITY, VOICE_PEAK = 23500 };
 
 static inline void voice_level_mono(int16_t *pcm, size_t count, unsigned rate, int *gain)
 {

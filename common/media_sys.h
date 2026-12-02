@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <stdbool.h>
+
 #include "esp_webrtc.h"
 
 #ifdef __cplusplus
@@ -64,6 +66,10 @@ int play_music_with_intro(const uint8_t *intro, int intro_size, const uint8_t *l
 
 void media_sys_play_call_connected(void);
 void media_sys_cancel_call_connected(void);
+
+/* Mute the local playback path. Capture and WebRTC keep running. */
+void media_sys_set_speaker_muted(bool muted);
+bool media_sys_speaker_muted(void);
 
 /**
  * @brief  Stop music

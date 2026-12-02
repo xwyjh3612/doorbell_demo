@@ -19,6 +19,10 @@
 #include "esp_peer_default.h"
 #include "mqtt_signaling.h"
 #include "webrtc_mqtt.h"
+#include "server_provisioning.h"
+#if CONFIG_VOICE_WIFI_TRANSPORT
+#include "voice_wifi.h"
+#endif
 #include "door_bell_audio.h"
 #include "app_config.h"
 #include "otaupgrade.h"
@@ -725,19 +729,58 @@ static void key_monitor_thread(void *arg)
 
     media_lib_thread_sleep(50);
     call_button_t button = {.candidate_level = 1};
+    unsigned held_samples=0;
+    bool idle_press=false, released=true;
 
     for (;;) {
         media_lib_thread_sleep(50);
+#if !CONFIG_VOICE_WIFI_TRANSPORT
         if (!monitor_key) {
             button.armed = false;
             button.stable_samples = 0;
             continue;
         }
+#endif
         // Two consecutive 50ms samples debounce both press and release. One
         // held press generates one action; release is required to re-arm.
-        sample_call_button(&button, gpio_get_level(DOOR_BELL_RING_BUTTON));
+        const int level=gpio_get_level(DOOR_BELL_RING_BUTTON);
+#if !CONFIG_VOICE_WIFI_TRANSPORT
+        if(!voice_server_local_available()){
+            sample_call_button(&button,level);
+            continue;
+        }
+#endif
+        if(level!=button.candidate_level){button.candidate_level=level;button.stable_samples=1;continue;}
+        if(button.stable_samples<2)++button.stable_samples;
+        if(level!=0){
+            if(!released&&idle_press&&held_samples<120&&g_call_ctx.state==CALL_STATE_IDLE){
+#if CONFIG_VOICE_WIFI_TRANSPORT
+                if(monitor_key)
+#endif
+                {call_action_t action={.type=CALL_ACTION_BUTTON,.event=CALL_STATE_IDLE};enqueue_action(&action);}
+            }
+            released=true;idle_press=false;held_samples=0;
+        }else if(released){
+            released=false;idle_press=g_call_ctx.state==CALL_STATE_IDLE;
+            if(!idle_press&&monitor_key){call_action_t action={.type=CALL_ACTION_BUTTON,.event=g_call_ctx.state};enqueue_action(&action);}
+        }else if(idle_press&&held_samples<120&&++held_samples==120&&g_call_ctx.state==CALL_STATE_IDLE){
+#if CONFIG_VOICE_WIFI_TRANSPORT
+            voice_wifi_request_setup();
+#endif
+            voice_server_request_local();
+        }
     }
 }
+
+#if CONFIG_VOICE_WIFI_TRANSPORT
+void voice_wifi_setup_key_init(void)
+{
+    if (!key_thread_started) {
+        media_lib_thread_handle_t thread;
+        key_thread_started = media_lib_thread_create_from_scheduler(&thread, "Key", key_monitor_thread, NULL) == 0;
+    }
+}
+#endif
 
 void voice_call_lock(void)
 {

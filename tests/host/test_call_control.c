@@ -1,4 +1,6 @@
 #include "firmware_stubs.h"
+static bool voice_server_local_available(void){return false;}
+static void voice_server_request_local(void){}
 // Generated from the entire production file with framework includes replaced by host stubs.
 #include "firmware_under_test.inc"
 

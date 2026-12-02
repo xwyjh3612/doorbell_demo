@@ -1,7 +1,7 @@
 #include "power_monitor.h"
 #include "power_monitor_logic.h"
 #include "app_config.h"
-#include "network_4g.h"
+#include "voice_signaling_transport.h"
 #include "webrtc_mqtt.h"
 #include "otaupgrade.h"
 #include "driver/gpio.h"
@@ -55,8 +55,8 @@ void publish(const power_monitor_snapshot_t &s)
     // Local GPIO/ADC continue during calls. Never insert MQTT/AT operations in
     // the ringing, media or OTA path; keep only the newest snapshot.
     if (webrtc_get_call_state() != CALL_STATE_IDLE || ota_is_in_progress()) return;
-    Mqtt *mqtt = Network4g::GetMqttInstance();
-    if (!mqtt || !mqtt->IsConnected()) return;
+    Mqtt *mqtt = VoiceSignaling::GetMqttInstance();
+    if (!mqtt || !mqtt->IsConnected() || !VoiceSignaling::SignalingAvailable()) return;
     const app_config_t *cfg = app_config_get();
     char topic[160], body[512];
     std::snprintf(topic, sizeof(topic), "%s/%s/power", cfg->base_topic, cfg->device_id);

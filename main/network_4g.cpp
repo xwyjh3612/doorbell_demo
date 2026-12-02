@@ -3,6 +3,12 @@
 #include "network_4g.h"
 #include "mqtt_signaling.h"
 #include "app_config.h"
+#include "server_switch_policy.h"
+#include "server_provisioning.h"
+#include "webrtc_mqtt.h"
+#include "otaupgrade.h"
+#include "esp_random.h"
+#include "esp_timer.h"
 #include <atomic>
 #include <mutex>
 
@@ -11,6 +17,11 @@
 #include <netdb.h>
 
 static const char *TAG = "network_4g";
+#ifdef VOICE_USB_MEDIA_RNDIS
+void voice_usb_host_start();
+void voice_usb_dial();
+void voice_usb_network_down();
+#endif
 
 namespace Network4g {
     // 将 modem 声明为命名空间级别的静态常量指针
@@ -21,10 +32,19 @@ namespace Network4g {
     static std::unique_ptr<Mqtt> mqtt = nullptr;
     static std::atomic<Mqtt *> published_mqtt{nullptr};
     static std::mutex mqtt_init_mutex;
-    static std::atomic<bool> initialized{false};
-    static std::atomic<bool> mqtt_restart_pending{false};
+    static std::atomic<bool> bearer_ready{false};
+    static std::atomic<bool> managed_ready{false};
+#ifdef VOICE_USB_MEDIA_RNDIS
+    static std::atomic<bool> usb_needs_redial{false};
+#endif
+    static TaskHandle_t recovery_task = nullptr;
+
+    bool SignalingAvailable() {return !voice_server_managed() || managed_ready.load();}
 
     void init(void) {
+#ifdef VOICE_USB_MEDIA_RNDIS
+        voice_usb_host_start();
+#endif
         ESP_LOGI(TAG, "开始检测4G网络");
         // 自动检测并初始化模组
         modem = AtModem::Detect(GPIO_NUM_17, GPIO_NUM_18, GPIO_NUM_4, 921600);
@@ -52,27 +72,12 @@ namespace Network4g {
             }
         });
 
-        // 设置网络状态回调
         modem->OnNetworkStateChanged([](bool ready) {
             ESP_LOGI(TAG, "网络状态: %s", ready ? "已连接" : "已断开");
-            if (ready && initialized.exchange(true) && !mqtt_restart_pending.exchange(true)) {
-                // 网络连接成功，延迟重启 MQTT 信令，避免干扰网络检测
-                ESP_LOGI(TAG, "网络已恢复，延迟重启MQTT信令...");
-                TaskHandle_t task_handle;
-                BaseType_t created = xTaskCreate([](void* arg) {
-                    ESP_LOGI(TAG, "2秒后开始初始化mqtt");
-                    vTaskDelay(pdMS_TO_TICKS(2000));  // 等待 2 秒让网络完全恢复
-                    ESP_LOGI(TAG, "开始初始化MQTT...");
-                    initMqtt();
-                    mqtt_sig_restart();
-                    mqtt_restart_pending.store(false);
-                    vTaskDelete(NULL);
-                }, "mqtt_restart", 8192, NULL, 5, &task_handle);
-                if (created != pdPASS) {
-                    mqtt_restart_pending.store(false);
-                    ESP_LOGE(TAG, "无法创建MQTT恢复任务");
-                }
-            }
+#ifdef VOICE_USB_MEDIA_RNDIS
+            if(!ready){voice_usb_network_down();usb_needs_redial.store(true);}
+#endif
+            bearer_ready.store(ready, std::memory_order_release);
         });
 
         // 等待网络就绪
@@ -81,6 +86,10 @@ namespace Network4g {
             ESP_LOGE(TAG, "网络连接失败");
             return;
         }
+        bearer_ready.store(true, std::memory_order_release);
+#ifdef VOICE_USB_MEDIA_RNDIS
+        voice_usb_dial();
+#endif
 
         // 打印模组信息
         ESP_LOGI(TAG, "模组版本: %s", modem->GetModuleRevision().c_str());
@@ -90,12 +99,12 @@ namespace Network4g {
         ESP_LOGI(TAG, "信号强度: %d", modem->GetCsq());
     }
 
-    void initMqtt(){
+    static bool connect_mqtt(const std::string& host, bool replace) {
         std::lock_guard<std::mutex> lock(mqtt_init_mutex);
         // 先检查 modem 是否初始化成功，避免空指针访问
         if (!modem) {
             ESP_LOGE(TAG, "模组未初始化，无法执行 HTTP 请求");
-            return;
+            return false;
         }
 
         // Readers retain this address. Recovery reconnects the same client;
@@ -104,7 +113,7 @@ namespace Network4g {
             mqtt = modem->CreateMqtt(0);
             if (!mqtt) {
                 ESP_LOGE(TAG, "无法创建MQTT客户端");
-                return;
+                return false;
             }
 
             // 设置回调函数
@@ -118,31 +127,117 @@ namespace Network4g {
             published_mqtt.store(mqtt.get(), std::memory_order_release);
         }
 
-/*	    mqtt->OnMessage([](const std::string& topic, const std::string& payload) {
-	        ESP_LOGI(TAG, "收到消息 [%s]: %s", topic.c_str(), payload.c_str());
-	    });*/
+        if (!bearer_ready.load(std::memory_order_acquire)) return false;
+        if (mqtt->IsConnected() && !replace) return true;
+        const app_config_t* cfg = app_config_get();
+        if(!host.empty())return mqtt->Connect(host,8883,cfg->device_id,cfg->mqtt_user,cfg->mqtt_password);
+        // Preserve the installed broker's legacy login layout.
+        return mqtt->Connect(cfg->mqtt_host, cfg->mqtt_port, cfg->mqtt_user, cfg->mqtt_password, "");
+    }
 
-	    // 连接到 MQTT 代理
-	    app_config_t* cfg = app_config_get();
-	    if (mqtt->Connect(cfg->mqtt_host, cfg->mqtt_port, cfg->mqtt_user, cfg->mqtt_password, "")) {
-	        // 订阅主题
-	        mqtt->Subscribe("test/esp32/message");
+    static void reconnect_worker(void*) {
+        const bool managed=voice_server_managed();
+        VoiceServerSwitchPolicy policy(*voice_server_records().previous);
+        uint64_t next_cellular_check = 0;
+        uint64_t next_health_check = 0;
+        unsigned missed_health_checks = 0;
+        unsigned cellular_failures = 0;
+        bool rolled_back=false;
+        std::string candidate, connected_host;
+        for (;;) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            if (webrtc_get_call_state() != CALL_STATE_IDLE || ota_is_in_progress()) continue;
+            const uint64_t now = esp_timer_get_time() / 1000;
+            if(managed)voice_server_ble_tick(policy.recovery_requested()||cellular_failures>=10);
+            if (!bearer_ready.load(std::memory_order_acquire)) {
+#ifdef VOICE_USB_MEDIA_RNDIS
+                usb_needs_redial.store(true);
+#endif
+                managed_ready.store(false);
+                if (now >= next_cellular_check) {
+                    const auto status = modem->WaitForNetworkReady(5000);
+                    if (status == NetworkStatus::Ready) bearer_ready.store(true, std::memory_order_release);
+                    else if(cellular_failures<10)++cellular_failures;
+                    next_cellular_check = esp_timer_get_time() / 1000 + 60000;
+                }
+                continue;
+            }
+#ifdef VOICE_USB_MEDIA_RNDIS
+            if(usb_needs_redial.exchange(false))voice_usb_dial();
+#endif
+            cellular_failures=0;
+            auto* client = GetMqttInstance();
+            if(managed && candidate.empty()){
+                auto incoming=voice_server_take_candidate();
+                if(!incoming.empty()&&policy.stage_candidate(false)){
+                    candidate=std::move(incoming);rolled_back=false;managed_ready.store(false);
+                }
+            }
+            if (client && client->IsConnected()) {
+                if(!managed)continue;
+                if(managed_ready.load()){
+                    if(now<next_health_check)continue;
+                    next_health_check=now+300000;
+                    if(voice_server_verify(*client,connected_host)){missed_health_checks=0;voice_server_publish_result(*client);continue;}
+                    if(++missed_health_checks<2)continue;
+                }
+            }
+            managed_ready.store(false);
+            const auto probe = policy.begin_probe(now, false);
+            if (!probe.ticket) continue;
+            const auto records=voice_server_records();
+            std::string target;
+            if(managed)target=probe.target==VoiceServerSwitchPolicy::Target::Candidate?candidate:
+                probe.target==VoiceServerSwitchPolicy::Target::Previous?records.previous:records.active;
+            const bool new_session=!client||!client->IsConnected()||target!=connected_host;
+            bool connected = connect_mqtt(target,managed&&new_session);
+            if(managed&&connected){
+                connected_host=target;
+                if(new_session){
+                    const auto* cfg=app_config_get();
+                    const std::string path=std::string(cfg->base_topic)+"/"+cfg->device_id;
+                    connected=client&&client->Subscribe(path+"/manage/down",1)&&client->Subscribe(path+"/down",1);
+                    if(!connected)connected_host.clear();
+                }
+                connected=connected&&voice_server_verify(*client,target);
+            }
+            auto action=policy.finish_probe(esp_timer_get_time() / 1000, probe.ticket,
+                connected ? VoiceServerSwitchPolicy::Outcome::Verified : VoiceServerSwitchPolicy::Outcome::Failed,
+                esp_random());
+            if(action==VoiceServerSwitchPolicy::Result::SaveCandidate){
+                const bool saved=voice_server_save(candidate);
+                action=policy.finish_probe(esp_timer_get_time()/1000,probe.ticket,
+                    saved?VoiceServerSwitchPolicy::Outcome::Saved:VoiceServerSwitchPolicy::Outcome::SaveFailed);
+                candidate.clear();voice_server_status(saved?"saved":"storage_error");
+            }
+            if(action==VoiceServerSwitchPolicy::Result::RolledBack){candidate.clear();rolled_back=true;voice_server_status("rollback");}
+            if(managed&&action==VoiceServerSwitchPolicy::Result::Online){
+                if(rolled_back){voice_server_status("restored");rolled_back=false;}
+                managed_ready.store(true);
+                missed_health_checks=0;
+                next_health_check=esp_timer_get_time()/1000+300000;
+                voice_server_ble_finish();
+                mqtt_sig_transport_ready();
+                voice_server_publish_result(*client);
+            }
+            if (!connected) {
+                ESP_LOGW(TAG, "MQTT retry failed (%u), target=%d", policy.consecutive_failures(), static_cast<int>(probe.target));
+            }
+        }
+    }
 
-	        // 发布消息
-	        mqtt->Publish("test/esp32/message", "Hello from ESP32!");
-
-	        ESP_LOGI(TAG, "订阅主题并发送消息");
-	        // 等待一段时间接收消息
-	        //vTaskDelay(pdMS_TO_TICKS(5000));
-
-	        // 发布消息
-	        mqtt->Publish("test/esp32/hello", "Hello from ESP32111!");
-	        //先不断开
-	        //mqtt->Disconnect();
-	    } else {
-	        ESP_LOGE(TAG, "MQTT 连接失败");
-	    }
-
+    void initMqtt() {
+        if (!modem || recovery_task) return;
+        if(!voice_server_managed())connect_mqtt({},false); // Publish the client before signaling installs callbacks.
+        else {
+            mqtt=modem->CreateMqtt(0);
+            if(!mqtt)return;
+            mqtt->RequirePlatformTls();
+            published_mqtt.store(mqtt.get(),std::memory_order_release);
+        }
+        if (xTaskCreate(reconnect_worker, "mqtt_recovery", 8192, nullptr, 5, &recovery_task) != pdPASS) {
+            ESP_LOGE(TAG, "Unable to start MQTT recovery task");
+        }
     }
 
     // 对外提供智能指针的原始指针（供外部调用）

@@ -1,5 +1,5 @@
 #include "radar_presence.h"
-#include "network_4g.h"
+#include "voice_signaling_transport.h"
 #include "app_config.h"
 #include "webrtc_mqtt.h"
 #include "otaupgrade.h"
@@ -7,6 +7,11 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
+#if CONFIG_VOICE_WIFI_TRANSPORT && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
+#endif
 #include <cstdio>
 #include <inttypes.h>
 
@@ -29,8 +34,8 @@ static void publish_latest(void *)
         // ML307 MQTT and media share an AT transport. Keep uploads out of
         // ringing, negotiation and active calls: UART sampling remains live.
         if (now - sent_at < 5000 || !radar_telemetry_allowed()) { continue; }
-        Mqtt *mqtt = Network4g::GetMqttInstance();
-        if (!mqtt || !mqtt->IsConnected()) { continue; }
+        Mqtt *mqtt = VoiceSignaling::GetMqttInstance();
+        if (!mqtt || !mqtt->IsConnected() || !VoiceSignaling::SignalingAvailable()) { continue; }
         radar_presence_snapshot_t s;
         radar_presence_get_snapshot(&s);
         if (!s.enabled) { continue; }
@@ -73,6 +78,11 @@ extern "C" esp_err_t radar_telemetry_start(void)
     if (telemetry_task) { return ESP_OK; }
     // JSON formatting and the modem's error logging share this stack. The
     // 4 KiB stack overflowed on an MQTT publish error during modem recovery.
-    return xTaskCreate(publish_latest, "radar_publish", 8192, nullptr, 1, &telemetry_task) == pdPASS
-        ? ESP_OK : ESP_ERR_NO_MEM;
+#if CONFIG_VOICE_WIFI_TRANSPORT && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    const auto created = xTaskCreateWithCaps(publish_latest, "radar_publish", 8192, nullptr, 1, &telemetry_task,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const auto created = xTaskCreate(publish_latest, "radar_publish", 8192, nullptr, 1, &telemetry_task);
+#endif
+    return created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }

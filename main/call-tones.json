@@ -2,12 +2,12 @@
   {
     "name": "incoming",
     "file": "ring.aac",
-    "text": "有对讲呼入，按 A 键接听。",
+    "text": "有对讲呼入，按 BOOT 键接听。",
     "voice": "Microsoft Huihui Desktop",
     "sample_rate": 16000,
     "channels": 1,
-    "size": 14985,
-    "sha256": "ee4fd5612246b54e526eee6f71d04ca20f47d72628fce1e096cfa38e53e3ca22"
+    "size": 20240,
+    "sha256": "e90ff06275e506d5bba9f9a5c7e93448567d268191b132dc8fde647de8f396f9"
   },
   {
     "name": "outgoing_intro",

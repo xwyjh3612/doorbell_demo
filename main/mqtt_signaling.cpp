@@ -7,6 +7,11 @@
 #include <new>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "sdkconfig.h"
+#if CONFIG_VOICE_WIFI_TRANSPORT && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
+#endif
 #include "cJSON.h"
 #include "esp_log.h"
 #include "media_lib_os.h"
@@ -21,10 +26,12 @@
 #include "app_config.h"
 #include "esp_webrtc.h"
 #include "esp_peer.h"
-#include "network_4g.h"
+#include "voice_signaling_transport.h"
+#include "server_provisioning.h"
 #include "door_bell_audio.h"
 #include "otaupgrade.h"
 #include "common.h"
+#include "media_sys.h"
 #include "webrtc_mqtt.h"
 
 class CallControlGuard {
@@ -102,7 +109,14 @@ static bool init_mqtt_message_queue(void)
     if (!mqtt_messages) {
         return false;
     }
-    if (xTaskCreate(mqtt_message_task, "mqtt_messages", 8192, NULL, 5, NULL) != pdPASS) {
+#if CONFIG_VOICE_WIFI_TRANSPORT && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    // Dispatch only; flash updates run in the separate internal OTA task.
+    const auto created = xTaskCreateWithCaps(mqtt_message_task, "mqtt_messages", 8192, NULL, 5, NULL,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const auto created = xTaskCreate(mqtt_message_task, "mqtt_messages", 8192, NULL, 5, NULL);
+#endif
+    if (created != pdPASS) {
         vQueueDelete(mqtt_messages);
         mqtt_messages = NULL;
         return false;
@@ -128,6 +142,8 @@ static void dispatch_mqtt_connection(bool connected)
         ESP_LOGE(TAG, "MQTT连接事件队列不可用或已满");
     }
 }
+
+extern "C" void mqtt_sig_transport_ready(void) { dispatch_mqtt_connection(true); }
 
 enum class SdpDirection { Disabled, Offer, Answer };
 
@@ -324,7 +340,7 @@ static void mqtt_sig_reject_call_impl(bool crossed)
     
     mqtt_sig_cancel_negotiation();
     
-    Mqtt* mqtt = Network4g::GetMqttInstance();
+    Mqtt* mqtt = VoiceSignaling::GetMqttInstance();
     if (!mqtt || !mqtt->IsConnected()) {
         ESP_LOGE(TAG, "MQTT not connected");
         return;
@@ -367,7 +383,7 @@ void mqtt_sig_close_call(void)
     ESP_LOGI(TAG, "Closing call");
     mqtt_sig_cancel_negotiation();
     
-    Mqtt* mqtt = Network4g::GetMqttInstance();
+    Mqtt* mqtt = VoiceSignaling::GetMqttInstance();
     if (!mqtt || !mqtt->IsConnected()) {
         ESP_LOGE(TAG, "MQTT not connected");
         return;
@@ -471,7 +487,7 @@ static int mqtt_send_up(mqtt_sig_t *sg, const char *type, const char *data)
     if (payload) {
         ESP_LOGI(TAG, "MQTT UP [%s]: %s", topic, payload);
         
-        Mqtt* mqtt = Network4g::GetMqttInstance();
+        Mqtt* mqtt = VoiceSignaling::GetMqttInstance();
         if (mqtt && mqtt->IsConnected()) {
             mqtt->Publish(topic, payload, 1);
         }
@@ -497,7 +513,7 @@ void mqtt_sig_send_timeout(const char *target)
     
     mqtt_sig_cancel_negotiation();
     
-    Mqtt* mqtt = Network4g::GetMqttInstance();
+    Mqtt* mqtt = VoiceSignaling::GetMqttInstance();
     if (!mqtt || !mqtt->IsConnected()) {
         ESP_LOGE(TAG, "MQTT not connected");
         return;
@@ -525,7 +541,7 @@ static void send_ice_request(void)
         char topic[128];
         get_up_topic(topic, sizeof(topic));
         
-        Mqtt* mqtt = Network4g::GetMqttInstance();
+        Mqtt* mqtt = VoiceSignaling::GetMqttInstance();
         if (mqtt && mqtt->IsConnected()) {
             mqtt->Publish(topic, req_payload, 1);
             ESP_LOGI(TAG, "Sent ice_request");
@@ -547,9 +563,44 @@ static void __attribute__((unused)) ice_refresh_task(void *param)
     vTaskDelete(NULL);
 }
 
+static bool speaker_id_valid(const char *id)
+{
+    const size_t size = strlen(id);
+    return size > 0 && size <= 64 &&
+        strspn(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == size;
+}
+
+// Runs on the MQTT message task, outside both the AT reader and the call lock.
+static void handle_speaker_control(const cJSON *json)
+{
+    const cJSON *from = cJSON_GetObjectItemCaseSensitive(json, "from");
+    const cJSON *target = cJSON_GetObjectItemCaseSensitive(json, "target");
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(json, "data");
+    const cJSON *request = cJSON_GetObjectItemCaseSensitive(data, "request");
+    const cJSON *muted = cJSON_GetObjectItemCaseSensitive(data, "muted");
+    const app_config_t *cfg = app_config_get();
+    if (!cJSON_IsString(from) || !speaker_id_valid(from->valuestring) ||
+        !cJSON_IsString(target) || strcmp(target->valuestring, cfg->device_id) != 0 ||
+        !cJSON_IsObject(data) || !cJSON_IsString(request) || !speaker_id_valid(request->valuestring) ||
+        (muted && !cJSON_IsBool(muted))) {
+        return;
+    }
+    if (muted) media_sys_set_speaker_muted(cJSON_IsTrue(muted));
+
+    Mqtt *mqtt = VoiceSignaling::GetMqttInstance();
+    if (!mqtt || !mqtt->IsConnected()) return;
+    char topic[128], response[420];
+    get_up_topic(topic, sizeof(topic));
+    snprintf(response, sizeof(response),
+             "{\"type\":\"speaker_state\",\"from\":\"%s\",\"target\":\"%s\",\"timestamp\":%ld,"
+             "\"data\":{\"request\":\"%s\",\"muted\":%s}}",
+             target->valuestring, from->valuestring, (long)time(NULL), request->valuestring,
+             media_sys_speaker_muted() ? "true" : "false");
+    mqtt->Publish(topic, response, 1);
+}
+
 static void mqtt_message_handler(const std::string& topic, const std::string& payload)
 {
-    CallControlGuard guard;
     ESP_LOGI(TAG, "MQTT SUB [%s]: %s", topic.c_str(), payload.c_str());
     
     // Only handle messages from device topic
@@ -573,6 +624,12 @@ static void mqtt_message_handler(const std::string& topic, const std::string& pa
     }
 
     const char *msg_type = type->valuestring;
+    if (strcmp(msg_type, "speaker_control") == 0) {
+        handle_speaker_control(json);
+        cJSON_Delete(json);
+        return;
+    }
+    CallControlGuard guard;
     ESP_LOGI(TAG, "Received message type: %s", msg_type);
 
     if (strcmp(msg_type, "ice_response") == 0) {
@@ -755,7 +812,7 @@ static void mqtt_message_handler(const std::string& topic, const std::string& pa
                  "{\"type\":\"version_report\",\"version\":\"%d\",\"from\":\"%s\"}",
                  fw_version, cfg->device_id);
         
-        Mqtt* mqtt = Network4g::GetMqttInstance();
+        Mqtt* mqtt = VoiceSignaling::GetMqttInstance();
         if (mqtt && mqtt->IsConnected()) {
             mqtt->Publish(topic, payload, 1);
             ESP_LOGI(TAG, "Version reported: %s", payload);
@@ -773,7 +830,7 @@ void mqtt_sig_restart(void)
     
     ESP_LOGI(TAG, "Restarting MQTT signaling...");
     
-    Mqtt* mqtt = Network4g::GetMqttInstance();
+    Mqtt* mqtt = VoiceSignaling::GetMqttInstance();
     if (mqtt == NULL) {
         ESP_LOGE(TAG, "MQTT not available");
         return;
@@ -785,9 +842,11 @@ void mqtt_sig_restart(void)
         return;
     }
     
+#if !CONFIG_VOICE_WIFI_TRANSPORT
     // 重新请求 ICE 服务器信息
     ESP_LOGI(TAG, "Requesting ICE servers after restart...");
     send_ice_request();
+#endif
     
     // The MQTT client and callbacks now survive network recovery.
     
@@ -801,14 +860,19 @@ void mqtt_sig_restart(void)
         sg->signaling_ready = true;
         ESP_LOGI(TAG, "MQTT signaling restarted, subscribed to %s", topic);
     }
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    // Send the request after subscribing so a fast Wi-Fi broker cannot reply
+    // before the new session starts receiving messages.
+    send_ice_request();
+#endif
 }
 
 static void mqtt_connection_handler(bool connected)
 {
     CallControlGuard guard;
-    Mqtt *mqtt = Network4g::GetMqttInstance();
+    Mqtt *mqtt = VoiceSignaling::GetMqttInstance();
     // Ignore queued state changes superseded by a later URC.
-    if (!mqtt || mqtt->IsConnected() != connected) return;
+    if (!mqtt || mqtt->IsConnected() != connected || (connected&&!VoiceSignaling::SignalingAvailable())) return;
     g_mqtt_connected = connected;
     if (!connected) {
         ESP_LOGI(TAG, "MQTT disconnected");
@@ -826,7 +890,7 @@ static void setup_mqtt_callbacks(void)
         return;
     }
     
-    Mqtt* mqtt = Network4g::GetMqttInstance();
+    Mqtt* mqtt = VoiceSignaling::GetMqttInstance();
     if (!mqtt) {
         ESP_LOGE(TAG, "MQTT not available");
         return;
@@ -842,7 +906,9 @@ static void setup_mqtt_callbacks(void)
 
     //mqtt->OnMessage(mqtt_message_handler);
     
-    mqtt->OnMessage(dispatch_mqtt_message);
+    mqtt->OnMessage([](const std::string& topic,const std::string& payload){
+        if(!voice_server_management_message(topic,payload)&&VoiceSignaling::SignalingAvailable())dispatch_mqtt_message(topic,payload);
+    });
 
     
     g_mqtt_initialized = true;
@@ -887,8 +953,8 @@ static int mqtt_signal_start(esp_peer_signaling_cfg_t *cfg, esp_peer_signaling_h
     setup_mqtt_callbacks();
     
     // Check if MQTT already connected
-    Mqtt* mqtt = Network4g::GetMqttInstance();
-    if (mqtt && mqtt->IsConnected()) {
+    Mqtt* mqtt = VoiceSignaling::GetMqttInstance();
+    if (mqtt && mqtt->IsConnected() && VoiceSignaling::SignalingAvailable()) {
         ESP_LOGI(TAG, "MQTT already connected");
         sg->signaling_ready = true;
         
