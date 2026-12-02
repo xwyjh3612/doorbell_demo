@@ -120,8 +120,9 @@ const offerCached=/Offer cached, waiting for user/;
 const firmwareFailure=/Brownout detector|rst:0x|Ringbuffer.*full|Error create task.*afe_open|VOICE_AFE: start result=-|Guru Meditation|Interrupt wdt timeout|PeerConnectionState: 8|DTLS: Server handshake return -0x7080|reason=webrtc_connect_failed|网络状态: 已断开|WIFI.*disconnect/i;
 const mediaClose=/远端挂断收尾完成|VOICE_AFE: stop result=0|当前已经空闲|reason=(?:remote_bye|local_close|remote_reject|call_timeout)/;
 const peerStats=c=>evalPage(c,async()=>{
- if(!pc || pc.connectionState!=='connected')return {state:pc?.connectionState??'none',ice:pc?.iceConnectionState??'none'};
- const stats=await pc.getStats();
+ const peer=pc;
+ if(!peer)return {state:'none',ice:'none'};
+ const stats=await peer.getStats();
  const transport=[...stats.values()].find(s=>s.type==='transport');
  const pairs=[...stats.values()].filter(s=>s.type==='candidate-pair').map(s=>({
   selected:s.id===transport?.selectedCandidatePairId || s.selected===true,state:s.state,nominated:s.nominated,
@@ -129,14 +130,25 @@ const peerStats=c=>evalPage(c,async()=>{
   responsesSent:s.responsesSent,localType:stats.get(s.localCandidateId)?.candidateType,
   remoteType:stats.get(s.remoteCandidateId)?.candidateType
  }));
- return {ice:pc.iceConnectionState,dtls:transport?.dtlsState,pairs};
+ return {state:peer.connectionState,ice:peer.iceConnectionState,dtls:transport?.dtlsState,
+  dtlsRole:transport?.dtlsRole,tx:transport?.packetsSent,rx:transport?.packetsReceived,pairs};
 });
 async function linked(c,a){
+ // The page drops its peer on timeout; sample while the handshake is live.
+ const setup={endpoint:c.name,samples:[]};
+ (report.current.mediaSetup??=[]).push(setup);
+ const started=Date.now();let nextSample=started;
  return until(async()=>{
   const [s,lines]=await Promise.all([state(c),since(a)]);
   if(lines.some(l=>/PeerConnectionState: 8|Guru Meditation/.test(l)))throw Error('ESP32 在媒体连接阶段报错');
-  if(s.peer==='connected'&&lines.some(l=>dtlsOk.test(l)))return Date.now();
   if(/超时|失败|占线|未在线|拒接/.test(s.status))throw Error(s.status);
+  const now=Date.now(), connected=s.peer==='connected'&&lines.some(l=>dtlsOk.test(l));
+  if(s.peer!=='none'&&(connected||now>=nextSample)){
+   nextSample=now+1000;
+   const stats=await peerStats(c).catch(()=>null);
+   if(stats&&stats.state!=='none')setup.samples.push({atMs:now-started,...stats});
+  }
+  if(connected)return now;
  },'没有在时限内建立双向媒体',17000);
 }
 async function hold(c,a,connectedAt,whileActive=async()=>{}){
@@ -252,6 +264,7 @@ async function run(name,fn){
  let result={name,start:new Date(t).toISOString()};
  try{Object.assign(result,await fn(a,t));result.pass=true;}
  catch(error){result.pass=false;result.reason=error.message;if(report.current.samples)result.samples=report.current.samples;if(report.current.rtpDiagnostic)result.rtpDiagnostic=report.current.rtpDiagnostic;result.beforeCleanup=await Promise.all(clients.map(async c=>({name:c.name,...await state(c).catch(()=>({pageUnavailable:true})),stats:await peerStats(c).catch(()=>null)})));await cleanup(a).catch(e=>result.cleanupError=e.message);}
+ if(report.current.mediaSetup)result.mediaSetup=report.current.mediaSetup;
  result.durationMs=Date.now()-t;
  const lines=await since(a);
  result.rang=lines.some(l=>offerCached.test(l)); result.deviceAccepted=lines.some(l=>deviceAnswer.test(l));
