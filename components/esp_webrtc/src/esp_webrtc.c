@@ -35,6 +35,10 @@
 #include "esp_codec_dev.h"
 #include "esp_webrtc_defaults.h"
 #include "esp_capture_sink.h"
+#include "sdkconfig.h"
+#if CONFIG_VOICE_WIFI_TRANSPORT
+#include "voice_audio_clock.h"
+#endif
 
 #define AUDIO_FRAME_INTERVAL (20)
 #define STR_SAME(a, b)       (strncmp(a, b, sizeof(b) - 1) == 0)
@@ -84,6 +88,9 @@ typedef struct {
 
     esp_timer_handle_t            send_timer;
     bool                          send_going;
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    voice_audio_clock_t           audio_clock;
+#endif
     esp_webrtc_media_provider_t   media_provider;
     esp_capture_sink_handle_t     capture_path;
     esp_codec_dev_handle_t        play_handle;
@@ -130,9 +137,16 @@ static void _media_send(void *ctx)
                 .data = audio_frame.data,
                 .size = audio_frame.size,
             };
+#if CONFIG_VOICE_WIFI_TRANSPORT
+            if (audio_frame.size && rtc->rtc_cfg.peer_cfg.audio_info.codec == ESP_PEER_AUDIO_CODEC_OPUS &&
+                !rtc->rtc_cfg.peer_cfg.video_info.codec) {
+                audio_send_frame.pts = voice_audio_clock_next(&rtc->audio_clock, esp_timer_get_time() / 1000,
+                                                               audio_frame.pts);
+            }
+#endif
             esp_peer_send_audio(rtc->pc, &audio_send_frame);
             esp_capture_sink_release_frame(rtc->capture_path, &audio_frame);
-            rtc->aud_send_pts = audio_frame.pts;
+            rtc->aud_send_pts = audio_send_frame.pts;
             rtc->aud_send_num++;
             rtc->aud_send_size += audio_frame.size;
             if (webrtc_tracing) {
@@ -198,6 +212,9 @@ static int start_stream(webrtc_t *rtc)
     int ret = esp_capture_start(rtc->media_provider.capture);
     if (ret == ESP_CAPTURE_ERR_OK) {
         media_lib_thread_handle_t handle = NULL;
+#if CONFIG_VOICE_WIFI_TRANSPORT
+        rtc->audio_clock = (voice_audio_clock_t){0};
+#endif
         rtc->send_going = true;
         ret = media_lib_thread_create_from_scheduler(&handle, "pc_send", media_send_task, rtc);
         if (ret != 0) {

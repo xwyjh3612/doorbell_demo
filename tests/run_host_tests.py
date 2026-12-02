@@ -108,6 +108,13 @@ readings_command += ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(root /
 subprocess.run(readings_command, check=True, cwd=root)
 subprocess.run([str(readings_binary)], check=True, cwd=root, timeout=30)
 
+clock_binary = output / ("test_voice_audio_clock.exe" if sys.platform == "win32" else "test_voice_audio_clock")
+clock_command = [compiler] + (["cc"] if Path(compiler).stem == "zig" else [])
+clock_command += ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(root / "components/esp_webrtc/src"),
+                  str(root / "tests/host/test_voice_audio_clock.c"), "-o", str(clock_binary)]
+subprocess.run(clock_command, check=True, cwd=root)
+subprocess.run([str(clock_binary)], check=True, cwd=root, timeout=30)
+
 telemetry_source = (root / "main/radar_telemetry.cpp").read_text(encoding="utf-8")
 guard = re.search(r"static bool radar_telemetry_allowed\(void\)\n\{.*?\n\}", telemetry_source, re.S)
 assert guard, "Production radar upload guard missing"
