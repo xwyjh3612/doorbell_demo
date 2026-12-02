@@ -65,6 +65,13 @@ typedef enum {
     DTLS_SRTP_STATE_CONNECTED
 } dtls_srtp_state_t;
 
+typedef struct {
+    mbedtls_x509_crt         cert;
+    mbedtls_pk_context       pkey;
+    mbedtls_entropy_context  entropy;
+    mbedtls_ctr_drbg_context ctr_drbg;
+} dtls_srtp_cert_t;
+
 /**
  * @brief  Struct for DTLS SRTP
  */
@@ -73,10 +80,7 @@ typedef struct {
     mbedtls_ssl_context      ssl;
     mbedtls_ssl_config       conf;
     mbedtls_ssl_cookie_ctx   cookie_ctx;
-    mbedtls_x509_crt         cert;
-    mbedtls_pk_context       pkey;
-    mbedtls_entropy_context  entropy;
-    mbedtls_ctr_drbg_context ctr_drbg;
+    dtls_srtp_cert_t          signing;
     dtls_srtp_role_t         role;
     dtls_srtp_state_t        state;
     srtp_policy_t            remote_policy;

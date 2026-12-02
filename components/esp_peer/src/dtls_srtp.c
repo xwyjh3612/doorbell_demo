@@ -51,13 +51,21 @@ static const mbedtls_ssl_srtp_profile default_profiles[] = {
     MBEDTLS_TLS_SRTP_UNSET
 };
 
-static bool already_signed = false;
 #ifdef DTLS_SIGN_ONCE
-static mbedtls_ctr_drbg_context signed_ctr_drbg;
-static mbedtls_x509_crt signed_cert;
-static mbedtls_pk_context signed_pkey;
-static mbedtls_entropy_context signed_entropy;
+static bool already_signed;
+// The DRBG stores an entropy context pointer. Keep both at stable addresses.
+static dtls_srtp_cert_t signing_cache;
 #endif
+
+static dtls_srtp_cert_t *session_signing(dtls_srtp_t *session)
+{
+#ifdef DTLS_SIGN_ONCE
+    (void)session;
+    return &signing_cache;
+#else
+    return &session->signing;
+#endif
+}
 
 static void dtls_srtp_x509_digest(const mbedtls_x509_crt *crt, char *buf)
 {
@@ -102,7 +110,7 @@ static int check_srtp(bool init)
     return 0;
 }
 
-static int dtls_srtp_selfsign_cert(dtls_srtp_t *dtls_srtp)
+static int dtls_srtp_selfsign_cert(dtls_srtp_cert_t *dtls_srtp)
 {
     int ret;
     mbedtls_x509write_cert crt;
@@ -152,64 +160,44 @@ static int dtls_srtp_selfsign_cert(dtls_srtp_t *dtls_srtp)
     return ret;
 }
 
-static int dtls_srtp_try_gen_cert(dtls_srtp_t *dtls_srtp)
+static void dtls_srtp_free_cert(dtls_srtp_cert_t *signing)
 {
-    int ret = 0;
+    mbedtls_ctr_drbg_free(&signing->ctr_drbg);
+    mbedtls_entropy_free(&signing->entropy);
+    mbedtls_x509_crt_free(&signing->cert);
+    mbedtls_pk_free(&signing->pkey);
+}
+
+static int dtls_srtp_try_gen_cert(dtls_srtp_cert_t *signing)
+{
 #ifdef DTLS_SIGN_ONCE
     if (already_signed) {
-        dtls_srtp->ctr_drbg = signed_ctr_drbg;
-        dtls_srtp->cert = signed_cert;
-        dtls_srtp->pkey = signed_pkey;
-        dtls_srtp->entropy = signed_entropy;
         return 0;
     }
 #endif
-    mbedtls_x509_crt_init(&dtls_srtp->cert);
-    mbedtls_pk_init(&dtls_srtp->pkey);
-    mbedtls_entropy_init(&dtls_srtp->entropy);
-    mbedtls_ctr_drbg_init(&dtls_srtp->ctr_drbg);
-    ret = dtls_srtp_selfsign_cert(dtls_srtp);
-    if (ret != 0) {
-        return ret;
-    }
+    mbedtls_x509_crt_init(&signing->cert);
+    mbedtls_pk_init(&signing->pkey);
+    mbedtls_entropy_init(&signing->entropy);
+    mbedtls_ctr_drbg_init(&signing->ctr_drbg);
+    int ret = dtls_srtp_selfsign_cert(signing);
 #ifdef DTLS_SIGN_ONCE
-    already_signed = true;
-    signed_ctr_drbg = dtls_srtp->ctr_drbg;
-    signed_cert = dtls_srtp->cert;
-    signed_pkey = dtls_srtp->pkey;
-    signed_entropy = dtls_srtp->entropy;
+    if (ret != 0) {
+        dtls_srtp_free_cert(signing);
+    } else {
+        already_signed = true;
+    }
 #endif
-    return 0;
-}
-
-static void dtls_srtp_free_cert(dtls_srtp_t *dtls_srtp)
-{
-    mbedtls_entropy_free(&dtls_srtp->entropy);
-    mbedtls_x509_crt_free(&dtls_srtp->cert);
-    mbedtls_pk_free(&dtls_srtp->pkey);
-    mbedtls_ctr_drbg_free(&dtls_srtp->ctr_drbg);
+    return ret;
 }
 
 int dtls_srtp_gen_cert(void)
 {
 #ifdef DTLS_SIGN_ONCE
-    dtls_srtp_t *dtls_srtp = (dtls_srtp_t *) media_lib_calloc(1, sizeof(dtls_srtp_t));
-    if (dtls_srtp == NULL) {
-        return -1;
-    }
     if (already_signed) {
-        mbedtls_x509_crt_free(&signed_cert);
-        mbedtls_pk_free(&signed_pkey);
-        mbedtls_ctr_drbg_free(&signed_ctr_drbg);
+        dtls_srtp_free_cert(&signing_cache);
         already_signed = false;
     }
-    int ret = dtls_srtp_try_gen_cert(dtls_srtp);
-    if (ret != 0) {
-        dtls_srtp_free_cert(dtls_srtp);
-    }
-    // On success the certificate is kept in the shared signing cache.
-    media_lib_free(dtls_srtp);
-    return ret;
+    return dtls_srtp_try_gen_cert(&signing_cache);
 #else
     return -1;
  #endif
@@ -233,12 +221,13 @@ dtls_srtp_t *dtls_srtp_init(dtls_srtp_cfg_t *cfg)
 
         mbedtls_ssl_config_init(&dtls_srtp->conf);
         mbedtls_ssl_init(&dtls_srtp->ssl);
-        ret = dtls_srtp_try_gen_cert(dtls_srtp);
+        dtls_srtp_cert_t *signing = session_signing(dtls_srtp);
+        ret = dtls_srtp_try_gen_cert(signing);
         BREAK_ON_FAIL(ret);
 
-        mbedtls_ssl_conf_ca_chain(&dtls_srtp->conf, &dtls_srtp->cert, NULL);
-        ret = mbedtls_ssl_conf_own_cert(&dtls_srtp->conf, &dtls_srtp->cert, &dtls_srtp->pkey);
-        mbedtls_ssl_conf_rng(&dtls_srtp->conf, mbedtls_ctr_drbg_random, &dtls_srtp->ctr_drbg);
+        mbedtls_ssl_conf_ca_chain(&dtls_srtp->conf, &signing->cert, NULL);
+        ret = mbedtls_ssl_conf_own_cert(&dtls_srtp->conf, &signing->cert, &signing->pkey);
+        mbedtls_ssl_conf_rng(&dtls_srtp->conf, mbedtls_ctr_drbg_random, &signing->ctr_drbg);
         BREAK_ON_FAIL(ret);
 
         mbedtls_ssl_conf_read_timeout(&dtls_srtp->conf, 1000);
@@ -250,7 +239,7 @@ dtls_srtp_t *dtls_srtp_init(dtls_srtp_cfg_t *cfg)
             ret = mbedtls_ssl_config_defaults(&dtls_srtp->conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_DATAGRAM,
                                             MBEDTLS_SSL_PRESET_DEFAULT);
             mbedtls_ssl_cookie_init(&dtls_srtp->cookie_ctx);
-            mbedtls_ssl_cookie_setup(&dtls_srtp->cookie_ctx, mbedtls_ctr_drbg_random, &dtls_srtp->ctr_drbg);
+            mbedtls_ssl_cookie_setup(&dtls_srtp->cookie_ctx, mbedtls_ctr_drbg_random, &signing->ctr_drbg);
             mbedtls_ssl_conf_dtls_cookies(&dtls_srtp->conf, mbedtls_ssl_cookie_write, mbedtls_ssl_cookie_check,
                                         &dtls_srtp->cookie_ctx);
         } else {
@@ -259,7 +248,7 @@ dtls_srtp_t *dtls_srtp_init(dtls_srtp_cfg_t *cfg)
         }
         BREAK_ON_FAIL(ret);
 
-        dtls_srtp_x509_digest(&dtls_srtp->cert, dtls_srtp->local_fingerprint);
+        dtls_srtp_x509_digest(&signing->cert, dtls_srtp->local_fingerprint);
         ret = mbedtls_ssl_conf_dtls_srtp_protection_profiles(&dtls_srtp->conf, default_profiles);
         BREAK_ON_FAIL(ret);
 
@@ -291,9 +280,9 @@ void dtls_srtp_deinit(dtls_srtp_t *dtls_srtp)
     mbedtls_ssl_free(&dtls_srtp->ssl);
     mbedtls_ssl_config_free(&dtls_srtp->conf);
 
-    if (already_signed == false) {
-        dtls_srtp_free_cert(dtls_srtp);
-    }
+#ifndef DTLS_SIGN_ONCE
+    dtls_srtp_free_cert(&dtls_srtp->signing);
+#endif
 
     if (dtls_srtp->role == DTLS_SRTP_ROLE_SERVER) {
         mbedtls_ssl_cookie_free(&dtls_srtp->cookie_ctx);
@@ -472,7 +461,7 @@ void dtls_srtp_reset_session(dtls_srtp_t *dtls_srtp, dtls_srtp_role_t role)
                                         MBEDTLS_SSL_PRESET_DEFAULT);
 
             mbedtls_ssl_cookie_init(&dtls_srtp->cookie_ctx);
-            mbedtls_ssl_cookie_setup(&dtls_srtp->cookie_ctx, mbedtls_ctr_drbg_random, &dtls_srtp->ctr_drbg);
+            mbedtls_ssl_cookie_setup(&dtls_srtp->cookie_ctx, mbedtls_ctr_drbg_random, &session_signing(dtls_srtp)->ctr_drbg);
             mbedtls_ssl_conf_dtls_cookies(&dtls_srtp->conf, mbedtls_ssl_cookie_write, mbedtls_ssl_cookie_check,
                                           &dtls_srtp->cookie_ctx);
         } else {
