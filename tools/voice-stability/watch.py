@@ -22,6 +22,8 @@ sys.path.insert(0, str(HERE))
 from voice_rotation import batch_plan
 WEB = 'https://voice.2811.top/index2.html'
 STATUS_PAGE = 'http://127.0.0.1:18891/#stability'
+MODE_LABELS = {'soak': '连续拨测', 'idle': '计划空闲观察', 'recheck': '间隔后复测',
+               'maintenance': '维护暂停', 'adopt': '等待当前批次完成'}
 BRIDGE = 'http://127.0.0.1:18892/'
 POLL = 8
 MAX_GAP = 90
@@ -205,23 +207,40 @@ class Watch:
         passed, failed = self.state['since_review']
         self.state['since_review'] = [0, 0]
         self.next_review = now + self.args.review_minutes * 60
-        self.state['checks'].append(dict(at=stamp(now), mode=self.state['mode'], passed=passed,
+        mode = self.mode()
+        self.state['checks'].append(dict(at=stamp(now), mode=mode, passed=passed,
                                         failed=failed, online=self.online, active=self.active,
                                         new_issues=len(fresh), verified=self.state['verified']))
         del self.state['checks'][:-720]
-        if self.args.thread and fresh:
-            text = '语音对讲每小时检查发现新问题：' + '；'.join(
-                f"{i['scenario']}：{i['reason']}（{i['report'] or '见本机状态页'}）" for i in fresh[:8])
-            text += (f'。状态页 {STATUS_PAGE} 。请先看证据并复现；有修复就验证、提交 Git，'
-                     '涉及固件才在设备空闲并暂停拨测后刷机。继续按原定多日测试。')
-            key = fresh[0]['key']
-            for i in fresh[1:8]:
-                self.state['queue'][i['key']] = {'status': 'bundled', 'at': stamp(now), 'with': key}
-            status = self.enqueue(key, text)
-            if status != 'queued':
-                for i in fresh[1:8]:
-                    self.state['queue'][i['key']]['status'] = status
-                self.save()
+        if not self.args.thread:
+            return
+
+        text = (f'语音对讲每小时汇报：本周期通过 {passed} 项、失败 {failed} 项；'
+                f'设备{"在线" if self.online else "离线"}；{MODE_LABELS[mode]}，'
+                f'连续通过批次累计 {self.state["verified"] / 3600:.2f}/{self.args.hours:g} 小时。')
+        if self.active:
+            text += f'当前：{self.active}。'
+        if mode == 'idle' and self.state['resume_at']:
+            local = datetime.fromtimestamp(self.state['resume_at']).strftime('%m-%d %H:%M')
+            text += f'计划复测：{local}（本机时间）。'
+        selected = fresh[:8]
+        if selected:
+            text += '新异常：' + '；'.join(
+                f"{i['scenario']}：{i['reason']}（{i['report'] or '见本机状态页'}）" for i in selected) + '。'
+            text += ('请先看证据并复现；有修复就验证、提交 Git，涉及固件才在设备空闲并暂停拨测后刷机。'
+                     '继续按原定多日测试。')
+        else:
+            text += '本周期无新增异常。'
+        text += f' 状态页 {STATUS_PAGE} 。'
+
+        key = f'review-{int(now)}'
+        for i in selected:
+            self.state['queue'][i['key']] = {'status': 'bundled', 'at': stamp(now), 'with': key}
+        status = self.enqueue(key, text)
+        if selected and status != 'queued':
+            for i in selected:
+                self.state['queue'][i['key']]['status'] = status
+            self.save()
 
     def poll_console(self, now):
         # Maintenance is only safe to treat as planned after the caller exits.
@@ -345,7 +364,7 @@ class Watch:
         started = epoch(report['started']) if report.get('started') else finished
         if changed:
             self.issue('测试环境', '网页或固件版本发生变化，或无法核对线上版本', self.report_path)
-        reached = transition(self.state, good, started, finished, self.args.hours * 3600, self.args.pause_hours * 3600)
+        transition(self.state, good, started, finished, self.args.hours * 3600, self.args.pause_hours * 3600)
         self.state['last_batch'] = dict(at=stamp(finished), good=bool(good), report=str(self.report_path),
                                         phase=report.get('phase'), adopted=adopted, client=self.client)
         if self.client == 'android':
@@ -357,13 +376,13 @@ class Watch:
         self.proc = self.report_path = self.active = None
         self.throttled_until = now + (0 if good or adopted else 60)
         self.save()
-        if reached:
-            self.enqueue(f'milestone-{self.state["batch"]}', f'语音对讲已累计验证 {self.args.hours:g} 小时正常，暂停拨测并保持设备开机，{self.args.pause_hours:g} 小时后复测。状态页 {STATUS_PAGE} 。')
+
+    def mode(self):
+        return 'maintenance' if self.maintenance else 'adopt' if self.adopt else self.state['mode']
 
     def publish(self):
         now = time.time()
-        write_json(self.dashboard, dict(updated=stamp(now), started=self.state['started'], mode=(
-            'maintenance' if self.maintenance else 'adopt' if self.adopt else self.state['mode']),
+        write_json(self.dashboard, dict(updated=stamp(now), started=self.state['started'], mode=self.mode(),
             verified=self.state['verified'], target=self.args.hours * 3600, online=self.online, active=self.active,
             next_review=stamp(self.next_review), resume_at=stamp(self.state['resume_at']) if self.state['resume_at'] else None,
             counts=self.state['counts'], sample=self.last_sample, last_case=self.state.get('last_case'),

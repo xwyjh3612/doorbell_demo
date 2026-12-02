@@ -99,14 +99,44 @@ class QueueDeliveryTest(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
         self.assertEqual(run.call_args_list[0].args[0] + ['--remote', 'unix://'], run.call_args.args[0])
 
-    def test_timeout_is_not_retried_and_group_is_marked_failed(self):
+    def test_reports_each_hour_with_no_new_issues(self):
+        self.watch.online = True
+        self.watch.active = 'App · 30 分钟长测'
+        self.watch.state['since_review'] = [7, 0]
+        self.watch.state['verified'] = 7200
+        queued = subprocess.CompletedProcess([], 0, b'Queued message\n')
+        with patch.object(subprocess, 'run', return_value=queued) as run:
+            self.watch.review(100)
+            self.watch.maintenance = True
+            self.watch.active = None
+            self.watch.review(3700)
+        self.assertEqual(run.call_count, 2)
+        first, second = (call.args[0][-1] for call in run.call_args_list)
+        self.assertIn('通过 7 项、失败 0 项', first)
+        self.assertIn('设备在线', first)
+        self.assertIn('累计 2.00/10 小时', first)
+        self.assertIn('App · 30 分钟长测', first)
+        self.assertIn('本周期无新增异常', first)
+        self.assertIn('维护暂停', second)
+        self.assertIn('通过 0 项、失败 0 项', second)
+        self.assertEqual(self.watch.state['checks'][-1]['mode'], 'maintenance')
+        self.assertEqual(self.watch.next_review, 7300)
+
+    def test_timeout_is_not_retried_but_next_hour_still_reports(self):
         self.watch.issue('test', 'first failure')
-        self.watch.issue('test', 'second failure')
-        with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('codex', 30)) as run:
+        self.watch.issue('test', 'second failure', Path('sample/report.json'))
+        queued = subprocess.CompletedProcess([], 0, b'Queued message\n')
+        with patch.object(subprocess, 'run', side_effect=[subprocess.TimeoutExpired('codex', 30), queued]) as run:
             self.watch.review(100)
             self.watch.review(3700)
-        self.assertEqual(run.call_count, 1)
-        self.assertEqual(['failed', 'failed'], [i['status'] for i in self.watch.state['queue'].values()])
+        self.assertEqual(run.call_count, 2)
+        first, second = (call.args[0][-1] for call in run.call_args_list)
+        self.assertIn('first failure', first)
+        self.assertIn('second failure', first)
+        self.assertIn(str(Path('sample/report.json')), first)
+        self.assertNotIn('first failure', second)
+        self.assertEqual(['failed', 'failed', 'failed', 'queued'],
+                         [i['status'] for i in self.watch.state['queue'].values()])
 
 
 if __name__ == '__main__':
