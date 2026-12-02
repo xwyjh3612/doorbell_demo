@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>语音对讲 · 稳定性测试</title>
+<style>
+:root{font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#152741;background:#f0f5fa;color-scheme:light;--muted:#50647c;--line:#dce6f1;--accent:#185dc1;--green:#126747;--alert:#a22c35}*{box-sizing:border-box}body{margin:0}main{max-width:1120px;margin:auto;padding:32px 24px 64px}header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}h1{margin:2px 0;font-size:clamp(23px,4vw,32px);line-height:1.25}h2{font-size:17px;margin:0 0 12px}p{margin:0}.muted,small,th{color:var(--muted)}.tag{display:inline-block;border-radius:50px;padding:4px 12px;background:#deebfc;color:#15477e;font-weight:650}.ok{color:var(--green)}.bad{color:var(--alert)}.hero{background:#102d54;color:#f8fbff;border-radius:20px;padding:26px;margin-bottom:14px;display:grid;gap:14px}.hero small{color:#bfd4ee}.hero .deck{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px}.hero strong{font-size:27px;font-variant-numeric:tabular-nums}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:14px}.card,section{padding:17px 20px;border:1px solid var(--line);background:white;border-radius:16px}.card strong{display:block;font-size:21px;overflow-wrap:anywhere}.card small{display:block;margin-bottom:3px}section{margin-bottom:14px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}.rows{display:grid;gap:7px}.item{border-top:1px solid var(--line);padding:9px 0}.item:first-child{border:0}.item span{display:block;overflow-wrap:anywhere}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}th,td{padding:7px 10px;border-bottom:1px solid var(--line)}tr:last-child td{border-bottom:0}progress{width:100%;height:12px;border:0;border-radius:20px;overflow:hidden;background:#294b76}progress::-webkit-progress-bar{background:#294b76}progress::-webkit-progress-value{background:#72d4c0;border-radius:10px}a{color:var(--accent)}details{color:var(--muted);overflow-wrap:anywhere}footer{display:flex;justify-content:space-between;flex-wrap:wrap;gap:5px}#offline[hidden]{display:none}#offline{background:#fff2d7;color:#734e07;border-radius:10px;padding:12px;margin:0 0 14px}@media(max-width:740px){.pair{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}main{padding:20px 12px}.hero{padding:20px}.card,section{padding:13px}}
+</style>
+<main>
+  <header><div><small>设备实验室 / 实机测试</small><h1>语音对讲稳定性测试</h1></div><span id="online" class="tag">连接中</span></header>
+  <p id="offline" hidden role="status">暂时无法从监督程序读取状态；下面是上一次读到的结果。</p>
+  <div class="hero">
+    <div class="deck"><div><small>当前阶段</small><div><strong id="mode">正在读取</strong></div></div><div><small>连续已验证</small><div><strong id="verified">—</strong></div></div></div>
+    <progress id="progress" value="0" max="36000" aria-label="连续验证进度"></progress>
+    <small id="active">—</small>
+  </div>
+  <div class="grid">
+    <div class="card"><small>通过用例</small><strong id="passed" class="ok">—</strong></div>
+    <div class="card"><small>失败用例</small><strong id="failed">—</strong></div>
+    <div class="card"><small>下次检查</small><strong id="check">—</strong></div>
+    <div class="card"><small>下一次复测</small><strong id="resume">—</strong></div>
+  </div>
+  <div class="pair">
+    <section><h2>长通话指标</h2><div id="metrics" class="rows">等待长通话采样</div><small>缓冲延迟和中继往返时间用于定位问题，不等于端到端听感延迟。</small></section>
+    <section><h2>近期异常</h2><div id="issues" class="rows muted">—</div></section>
+  </div>
+  <section><h2>每小时检查</h2><div class="scroll"><table><thead><tr><th>时间</th><th>阶段</th><th>通过 / 失败</th><th>串口</th><th>新异常</th><th>连续已验证</th></tr></thead><tbody id="hours"></tbody></table></div><p id="empty" class="muted">等待第一次整小时检查。</p></section>
+  <section><h2>测试范围</h2><p>Edge 呼入与设备呼出、三端抢接、同时呼入、通话中插呼、拒接与取消、同时互拨后重拨、双向长通话。采样时检查 RTP 停流、丢包和缓冲。此页当前接入 Wi-Fi 实机和 Edge；安卓 App 和 4G 未计入本轮。</p></section>
+  <footer><small id="update">—</small><a href="http://127.0.0.1:18891/">查看串口日志</a></footer>
+  <details><summary>版本与复核通知</summary><div id="versions"></div></details>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const labels={soak:'连续轮测',idle:'开机观察，等待复测',recheck:'间隔复测',maintenance:'维护暂停',adopt:'观察现有批次'};
+const clock=at=>at?new Date(at).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
+const hours=n=>`${(n/3600).toFixed(2)} 小时`;
+const put=(id,text)=>$(id).textContent=text;
+function item(container,title,detail){const row=document.createElement('div');row.className='item';const head=document.createElement('span'),foot=document.createElement('small');head.textContent=title;foot.textContent=detail;row.append(head,foot);container.append(row);}
+function render(s){
+  put('online',s.online?'串口在线':'串口无数据');$('online').className='tag '+(s.online?'ok':'bad');
+  put('mode',labels[s.mode]||s.mode);put('verified',`${hours(s.verified)} / ${s.target/3600} 小时`);
+  $('progress').max=s.target;$('progress').value=s.verified;
+  put('active',s.active?'当前：'+s.active:s.mode==='idle'?'设备保持开机，串口继续监测':'等待启动测试');
+  put('passed',s.counts[0]);put('failed',s.counts[1]);$('failed').className=s.counts[1]?'bad':'';
+  put('check',clock(s.next_review));put('resume',clock(s.resume_at));
+  const metrics=$('metrics');metrics.replaceChildren();const latest=s.sample;
+  if(latest){
+    const number=(n,unit='')=>Number.isFinite(n)?`${n}${unit}`:'—';
+    item(metrics,`采样于通话第 ${Math.round(latest.atMs/1000)} 秒`,`接收 ${number(latest.rx?.[0]?.n)} 包 · 发送 ${number(latest.tx?.[0]?.n)} 包 · 丢包 ${number(latest.rx?.[0]?.lost)}`);
+    item(metrics,`缓冲 ${number(latest.browserBufferMs,' ms')} · 中继往返 ${number(Number.isFinite(latest.path?.rtt)?Math.round(latest.path.rtt*1000):null,' ms')}`,`DTLS ${latest.transport||'—'} · ICE ${latest.ice||'—'}`);
+  }else{metrics.textContent='等待长通话采样';}
+  const issues=$('issues');issues.replaceChildren();
+  for(const i of s.issues.slice(0,6))item(issues,`${i.scenario} · ${i.reason}`,`${clock(i.at)} · ${i.count} 次`);
+  if(!s.issues.length)issues.textContent='暂无异常记录';
+  $('hours').replaceChildren();$('empty').hidden=s.checks.length>0;
+  for(const h of s.checks){const tr=document.createElement('tr');for(const val of [clock(h.at),labels[h.mode],`${h.passed} / ${h.failed}`,h.online?'在线':'离线',h.new_issues,hours(h.verified)]){const td=document.createElement('td');td.textContent=val;tr.append(td);} $('hours').append(tr);}
+  put('versions',`固件 ${s.firmware||'—'} ｜ 网页 ${s.web||'—'} ｜ Codex 队列 ${s.queue_enabled?(s.queue[0]?.status||'等待异常'):'未启用'}`);
+  put('update','更新时间 '+clock(s.updated));$('offline').hidden=Date.now()-Date.parse(s.updated)<30000;
+}
+async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(4500)});if(!r.ok)throw Error(r.status);const s=await r.json();render(s);}catch{$('offline').hidden=false;}finally{setTimeout(refresh,5000);}}
+refresh();
+</script>
+</html>

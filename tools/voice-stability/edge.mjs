@@ -1,0 +1,456 @@
+import {createRequire} from 'node:module';
+import fs from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {createSocket} from 'node:dgram';
+const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
+const url='https://voice.2811.top/index2.html?device=189833342344184';
+const bridge='http://127.0.0.1:18892';
+let steadyMs=Number(process.env.VOICE_TEST_STEADY_MS || 0);
+assert(Number.isInteger(steadyMs) && (steadyMs === 0 || steadyMs >= 30000),'Invalid steady-call duration');
+const report={started:new Date().toISOString(),minRounds:Number(process.env.VOICE_TEST_ROUNDS||12),targetMinutes:Number(process.env.VOICE_TEST_MINUTES||0),...(steadyMs?{steadyMs}:{}),phase:'starting',rounds:[]};
+const path=process.env.VOICE_TEST_REPORT || 'build/wifi-overnight-20261201/report.json';
+const stopFile=process.env.VOICE_TEST_STOP_FILE;
+const oneLong=process.env.VOICE_TEST_LONG_DIRECTION;
+const longDuration=Number(process.env.VOICE_TEST_LONG_MS||1800000);
+assert(Number.isInteger(longDuration)&&longDuration>=30000);
+const deadline=Date.parse(process.env.VOICE_TEST_END); assert(Number.isFinite(deadline) && deadline>Date.now()); report.scheduledEnd=new Date(deadline).toISOString();
+const steadyFirst=process.env.VOICE_TEST_STEADY_FIRST==='1';
+const edgeOnly=process.env.VOICE_TEST_EDGE_ONLY==='1';
+const stopOnPanic=process.env.VOICE_TEST_STOP_ON_PANIC==='1';
+if (process.env.VOICE_TEST_FIRMWARE) report.firmwareSha256=process.env.VOICE_TEST_FIRMWARE;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function bounded(operation,label,ms=3500){
+ let timer;
+ return Promise.race([operation,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label)),ms);})]).finally(()=>clearTimeout(timer));
+}
+const evalPage=(c,fn)=>bounded(c.page.evaluate(fn),`${c.name} 页面没有在时限内回应`);
+let traceSocket, traceUp, tracePort;
+if(process.env.VOICE_TEST_TRACE_RTP==='1'){
+ traceUp=createSocket('udp4');traceSocket=createSocket('udp4');
+ await new Promise((ok,fail)=>{traceUp.once('error',fail);traceUp.connect(3478,'voice.2811.top',ok);});
+ await new Promise((ok,fail)=>{traceSocket.once('error',fail);traceSocket.bind(0,'127.0.0.1',ok);});
+ tracePort=traceSocket.address().port;
+ let endpoint; const counts={}; report.rtpHeaders=counts;
+ const log=(wire,dir)=>{
+  let data;
+  if(wire.length>=4 && (wire[0]&0xc0)===0x40) data=wire.subarray(4,4+wire.readUInt16BE(2));
+  if(wire.length>=20 && [0x0016,0x0017].includes(wire.readUInt16BE(0))) for(let i=20;i+4<=wire.length;){
+   const n=wire.readUInt16BE(i+2); if(wire.readUInt16BE(i)===0x0013){data=wire.subarray(i+4,i+4+n);break;} i+=4+((n+3)&~3);
+  }
+  if(data?.length>=12 && (data[0]&0xc0)===0x80){
+   const key=`${dir}:pt=${data[1]&0x7f},ssrc=${data.readUInt32BE(8)},h=${data[0].toString(16)}`;
+   counts[key]=(counts[key]||0)+1;
+  }
+ };
+ traceSocket.on('message',(data,remote)=>{endpoint??=remote;if(remote.port!==endpoint.port)return;log(data,'tx');traceUp.send(data);});
+ traceUp.on('message',data=>{if(!endpoint)return;log(data,'rx');traceSocket.send(data,endpoint.port,endpoint.address);});
+}
+const logs=async()=>{const res=await fetch(bridge,{signal:AbortSignal.timeout(2500)});assert(res.ok);const data=await res.json(); assert(data.connected,'COM13 unavailable'); return data.lines;};
+const mark=async()=>(await logs()).at(-1)||'';
+const since=async a=>(await logs()).filter(l=>l>a);
+const command=async command=>{const r=await fetch(bridge,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command}),signal:AbortSignal.timeout(2500)});assert(r.ok,'Serial bridge rejected command');};
+const until=async (f, label, ms=12000)=>{for(let end=Date.now()+ms;Date.now()<end;){const v=await f();if(v)return v;await sleep(130);}throw Error(label);};
+const edge=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--no-proxy-server','--mute-audio','--use-file-for-fake-audio-capture='+process.env.VOICE_TEST_SILENT_AUDIO]});
+const ff=edgeOnly?edge:await firefox.launch({headless:true,firefoxUserPrefs:{'media.navigator.streams.fake':true,'media.navigator.permission.disabled':true,...(tracePort?{'media.peerconnection.ice.loopback':true}:{})}});
+const clients=[];
+const state=c=>evalPage(c,()=>({status:document.querySelector('#callStatus').textContent,peer:pc?.connectionState??'none',ice:pc?.iceConnectionState??'none',answer:!document.querySelector('#btnAnswer').disabled,hangup:!document.querySelector('#btnHangup').disabled}));
+async function add(browser,name){
+ const context=await browser.newContext();const page=await context.newPage();const history=[],errors=[];
+ const c={context,page,history,errors,name};clients.push(c);
+ await page.addInitScript(()=>{
+  window.__voiceLifecycle=[];
+  for(const type of ['visibilitychange','freeze','resume','pagehide','pageshow']){
+   window.addEventListener(type,()=>window.__voiceLifecycle.push({type,at:Date.now(),visibility:document.visibilityState}),true);
+  }
+ });
+ page.on('crash',()=>errors.push('Edge page crashed'));
+ page.on('close',()=>errors.push('Edge page closed'));
+ if(name.endsWith('-B')) await page.routeWebSocket(/\/signaling(?:\?|$)/,route=>{
+  const server=route.connectToServer();
+  server.onMessage(frame=>{
+   if(c.injectBundle){
+    try{
+     const message=JSON.parse(frame);
+     const field=typeof message.data==='string'?'data':'sdp';
+     if(message.type==='answer'&&typeof message[field]==='string'){
+      const sdp=message[field];
+      const match=/^a=group:BUNDLE ([^\r\n]+)\r?$/m.exec(sdp);
+      if(match){
+       message[field]=sdp.replace(match[0],`a=group:BUNDLE ${match[1]} qa-extra${match[0].endsWith('\r')?'\r':''}`);
+       c.injectBundle=false;c.injectedBundle=true;
+       frame=JSON.stringify(message);
+      }
+     }
+    }catch{}
+   }
+   route.send(frame);
+  });
+  route.onMessage(frame=>{
+   let type;try{type=JSON.parse(frame).type;}catch{}
+   if(c.captureOffer && type==='offer'){
+    c.captureOffer=false;c.releaseOffer=()=>server.send(frame);return;
+   }
+   server.send(frame);
+  });
+ });
+ page.on('pageerror',e=>errors.push(e.message));
+ page.on('websocket',socket=>{for(const [event,dir] of [['framereceived','in'],['framesent','out']]) socket.on(event,frame=>{
+  try{const m=JSON.parse(frame.payload); history.push({dir,type:m.type,t:Date.now(),id:m.callId,...(m.type==='reject'?{reason:m.data,answeredBy:m.answeredBy}: {})});}catch{}
+ });});
+ if(!process.argv.includes('--live')) await page.route('**/index2.html?device=*',async route=>{
+  const source=await fs.readFile('audio_server/src/main/resources/static/index2.html','utf8');
+  await route.fulfill({body:tracePort?source.replace('turn:voice.2811.top:3478?transport=udp',`turn:127.0.0.1:${tracePort}?transport=udp`):source,contentType:'text/html;charset=utf-8'});
+ });
+ await page.goto(url);await page.waitForFunction(()=>registered&&ws?.readyState===WebSocket.OPEN,{},{timeout:10000});
+ return c;
+}
+const click=(c,id)=>c.page.locator('#'+id).click({timeout:2200});
+const incoming=c=>c.history.findLast(e=>e.dir==='in'&&e.type==='offer');
+const reject=(c,t,reason)=>c.history.find(e=>e.t>=t&&e.dir==='in'&&e.type==='reject'&&e.reason===reason);
+const dtlsOk=/reason=webrtc_connected/;
+const audio=/Send A:\d+ \[([1-9]\d*):[1-9]\d*\] Recv A:\d+ \[([1-9]\d*):[1-9]\d*\]/;
+const deviceAnswer=/reason=local_answer/;
+const offerCached=/Offer cached, waiting for user/;
+const firmwareFailure=/Brownout detector|rst:0x|Ringbuffer.*full|Error create task.*afe_open|VOICE_AFE: start result=-|Guru Meditation|Interrupt wdt timeout|PeerConnectionState: 8|DTLS: Server handshake return -0x7080|reason=webrtc_connect_failed|网络状态: 已断开|WIFI.*disconnect/i;
+const mediaClose=/远端挂断收尾完成|VOICE_AFE: stop result=0|当前已经空闲|reason=(?:remote_bye|local_close|remote_reject|call_timeout)/;
+const peerStats=c=>evalPage(c,async()=>{
+ if(!pc || pc.connectionState!=='connected')return {state:pc?.connectionState??'none',ice:pc?.iceConnectionState??'none'};
+ const stats=await pc.getStats();
+ const transport=[...stats.values()].find(s=>s.type==='transport');
+ const pairs=[...stats.values()].filter(s=>s.type==='candidate-pair').map(s=>({
+  selected:s.id===transport?.selectedCandidatePairId || s.selected===true,state:s.state,nominated:s.nominated,
+  requestsSent:s.requestsSent,responsesReceived:s.responsesReceived,requestsReceived:s.requestsReceived,
+  responsesSent:s.responsesSent,localType:stats.get(s.localCandidateId)?.candidateType,
+  remoteType:stats.get(s.remoteCandidateId)?.candidateType
+ }));
+ return {ice:pc.iceConnectionState,dtls:transport?.dtlsState,pairs};
+});
+async function linked(c,a){
+ return until(async()=>{
+  const [s,lines]=await Promise.all([state(c),since(a)]);
+  if(lines.some(l=>/PeerConnectionState: 8|Guru Meditation/.test(l)))throw Error('ESP32 在媒体连接阶段报错');
+  if(s.peer==='connected'&&lines.some(l=>dtlsOk.test(l)))return Date.now();
+  if(/超时|失败|占线|未在线|拒接/.test(s.status))throw Error(s.status);
+ },'没有在时限内建立双向媒体',17000);
+}
+async function hold(c,a,connectedAt,whileActive=async()=>{}){
+ let sideError;
+ const side=whileActive().catch(e=>{sideError=e;});
+ await sleep(Math.max(0,connectedAt+3000-Date.now()));
+ const p=await state(c);
+ if(edgeOnly){
+  const rtp=await evalPage(c,async()=>{
+   const stats=[...(await pc.getStats()).values()];
+   return {rx:stats.some(s=>s.type==='inbound-rtp'&&s.packetsReceived>0),tx:stats.some(s=>s.type==='outbound-rtp'&&s.packetsSent>0)};
+  });
+  assert(rtp.rx&&rtp.tx,'Edge 未观察到双向 RTP');
+ }
+ const beforeHangup=await mark();
+ const hangupAt=Date.now();
+ await click(c,'btnHangup');
+ await side;
+ assert.equal(p.peer,'connected','未保持到计划挂断');
+ assert((await since(a)).some(line=>audio.test(line)),'未观察到双向 RTP 统计');
+ const closed=await until(async()=> (await since(beforeHangup)).find(l=>mediaClose.test(l)),'ESP32未记录媒体关闭',7000);
+ if(sideError)throw sideError;
+ return {holdMs:hangupAt-connectedAt,bidirectional:true,hangup:true,hangupMs:Date.now()-hangupAt,closed:closed.slice(0,26)};
+}
+async function steadyCall(c,a){
+ if(process.env.VOICE_TEST_DEVICE_CALLS==='1'){
+  await command('cmd ring');await until(async()=>(await state(c)).answer,'网页没有收到来电');await click(c,'btnAnswer');
+ }else{await click(c,'btnCall');await waitOffer(a);await command('cmd answer');}
+ const started=await linked(c,a), samples=[];
+ report.current.samples=samples;
+ let lastSerial=await mark(), previous, lastRx=0, lastTx=0, lastDevice=0;
+ let lastBrowser=0, lastStats=0, highDelay=0;
+ for(;;){
+  const elapsed=Date.now()-started;
+  const [serialRead, browserRead]=await Promise.allSettled([since(lastSerial),evalPage(c,async()=>{
+   const pageState={visibility:document.visibilityState,discarded:document.wasDiscarded===true,events:window.__voiceLifecycle?.slice(-10)};
+   const peer=pc;
+   if(!peer)return {state:'none',...pageState};
+   const state=peer.connectionState,ice=peer.iceConnectionState;
+   const rows=[...(await peer.getStats()).values()];
+   const transport=rows.find(r=>r.type==='transport');
+   const pair=rows.find(r=>r.id===transport?.selectedCandidatePairId);
+   return {...pageState,state:pc===peer?state:'replaced',ice,transport:transport?.dtlsState,
+    transportCounters: transport&&{rx:transport.packetsReceived,tx:transport.packetsSent,rxBytes:transport.bytesReceived,txBytes:transport.bytesSent},
+    path:pair&&{id:pair.id,rx:pair.packetsReceived,tx:pair.packetsSent,rxBytes:pair.bytesReceived,txBytes:pair.bytesSent,
+     rtt:pair.currentRoundTripTime,stunResponses:pair.responsesReceived,stunRequests:pair.requestsReceived,
+     local:rows.find(r=>r.id===pair.localCandidateId)?.candidateType,remote:rows.find(r=>r.id===pair.remoteCandidateId)?.candidateType},
+    remoteRtcp:rows.filter(r=>r.type==='remote-inbound-rtp').map(r=>({id:r.id,lost:r.packetsLost,jitter:r.jitter,rtt:r.roundTripTime})),
+    rx:rows.filter(r=>r.type==='inbound-rtp'&&Number.isFinite(r.packetsReceived)).map(r=>({id:r.id,n:r.packetsReceived,bytes:r.bytesReceived,t:r.timestamp,
+     lost:r.packetsLost,discarded:r.packetsDiscarded,jitter:r.jitter,buffer:r.jitterBufferDelay,emitted:r.jitterBufferEmittedCount,concealed:r.concealedSamples})),
+    tx:rows.filter(r=>r.type==='outbound-rtp'&&Number.isFinite(r.packetsSent)).map(r=>({id:r.id,n:r.packetsSent,bytes:r.bytesSent,t:r.timestamp}))};
+  })]);
+  const lines=serialRead.status==='fulfilled'?serialRead.value:[];
+  const point=browserRead.status==='fulfilled'?browserRead.value:{error:String(browserRead.reason).split('\n')[0]};
+  const lastMedia=lines.findLast(l=>audio.test(l));
+  if(lastMedia)lastDevice=elapsed;
+  lastSerial=lines.at(-1)||lastSerial;
+  if(point.state==='connected')lastBrowser=elapsed;
+  if(point.rx?.length&&point.tx?.length){
+   lastStats=elapsed;
+   const advance=(current,before)=>current.some(r=>{const old=before?.find(x=>x.id===r.id);return r.n>(old?.n??0);});
+   if(advance(point.rx,previous?.rx))lastRx=elapsed;
+   if(advance(point.tx,previous?.tx))lastTx=elapsed;
+   const intervals=point.rx.flatMap(r=>{
+    const old=previous?.rx.find(x=>x.id===r.id);
+    return old&&r.emitted>old.emitted&&r.buffer>=old.buffer ? [1000*(r.buffer-old.buffer)/(r.emitted-old.emitted)] : [];
+   });
+   if(intervals.length)point.browserBufferMs=Math.round(Math.max(...intervals));
+   highDelay=point.browserBufferMs>=1000 ? highDelay+1 : 0;
+   previous=point;
+  }
+  const fatal=lines.find(l=>/PeerConnectionState: [18](?!\d)|Guru Meditation|Interrupt wdt timeout|网络状态: 已断开/.test(l));
+  samples.push({atMs:elapsed,...point,deviceRtp:lastMedia||null,deviceAgeMs:elapsed-lastDevice,
+   browserAgeMs:elapsed-lastBrowser,statsAgeMs:elapsed-lastStats,rxAgeMs:elapsed-lastRx,txAgeMs:elapsed-lastTx,
+   ...(fatal?{deviceFailure:fatal}:{}),...(serialRead.status==='rejected'?{serialError:String(serialRead.reason).split('\n')[0]}:{})});
+  await save();
+  if(fatal)throw Error('长通话期间 ESP32 媒体断开或重启');
+  assert(elapsed-lastBrowser<20000,'Edge 媒体连接连续 20 秒未恢复');
+  assert(elapsed-lastStats<20000,'Edge 连续 20 秒没有可用 RTP 统计');
+  assert(elapsed-lastDevice<20000,'ESP32 连续 20 秒未记录双向音频');
+  assert(elapsed-lastRx<20000,'Edge 接收 RTP 连续 20 秒未增长');
+  assert(elapsed-lastTx<20000,'Edge 发送 RTP 连续 20 秒未增长');
+  assert(highDelay<3,'Edge 接收音频的缓冲延迟连续三次达到 1 秒');
+  if(elapsed>=steadyMs && point.state==='connected' && point.rx?.length && point.tx?.length && lastRx>0 && lastTx>0 && lastDevice>0)break;
+  assert(elapsed<steadyMs+20000,'计划挂断前未取得完整收发证据');
+  await sleep(elapsed>=steadyMs?2000:Math.min(5000,steadyMs-elapsed));
+ }
+ const before=await mark(), end=Date.now();
+ await click(c,'btnHangup');
+ await until(async()=> (await since(before)).some(l=>mediaClose.test(l)),'ESP32未记录媒体关闭',7000);
+ return {holdMs:end-started,bidirectional:true,hangup:true,hangupMs:Date.now()-end,samples};
+}
+const waitOffer=async a=>until(async()=> (await since(a)).some(l=>offerCached.test(l)), 'ESP32没有收到来电 offer',8500);
+async function cleanup(a) {
+ for(const c of clients){c.captureOffer=false;c.releaseOffer=null;c.injectBundle=false;}
+ for(const c of clients) {
+  const s=await state(c).catch(()=>null);if(!s)continue;
+  if(s.hangup)await click(c,'btnHangup').catch(()=>{});else if(s.answer)await click(c,'btnReject').catch(()=>{});
+ }
+ const lines=await since(a);
+ if (lines.some(l=>l.includes('通话状态切换'))&&!lines.some(l=>mediaClose.test(l)))await command('cmd close');
+}
+let consecutiveUndelivered=0;
+const noDelivery=/^ESP32没有收到来电 offer$|^网页未?收到设备?来电$|^网页没有收到来电$|^没有全部收到可接听来电$|^设备未先开始呼出$/;
+async function run(name,fn){
+ const a=await mark(),t=Date.now(), offsets=clients.map(c=>c.history.length);
+ report.current={name,start:new Date(t).toISOString()};
+ await save();
+ let result={name,start:new Date(t).toISOString()};
+ try{Object.assign(result,await fn(a,t));result.pass=true;}
+ catch(error){result.pass=false;result.reason=error.message;if(report.current.samples)result.samples=report.current.samples;if(report.current.rtpDiagnostic)result.rtpDiagnostic=report.current.rtpDiagnostic;result.beforeCleanup=await Promise.all(clients.map(async c=>({name:c.name,...await state(c).catch(()=>({pageUnavailable:true})),stats:await peerStats(c).catch(()=>null)})));await cleanup(a).catch(e=>result.cleanupError=e.message);}
+ result.durationMs=Date.now()-t;
+ const lines=await since(a);
+ result.rang=lines.some(l=>offerCached.test(l)); result.deviceAccepted=lines.some(l=>deviceAnswer.test(l));
+ result.deviceMediaConnections=lines.filter(l=>dtlsOk.test(l)).length;
+ result.heldTurnConfirmations=lines.filter(l=>/等待对端 ICE 应答|TURN confirmation arrived before peer ICE reply/.test(l)).length;
+ result.unwrappedDtls=lines.filter(l=>/交付完整 DTLS 记录|Delivered complete DTLS record/.test(l)).map(l=>l.match(/\d+ -> \d+ bytes/)?.[0]);
+ result.turnPermissionRetries=lines.filter(l=>/WIFI_ICE: TURN CreatePermission retry:/.test(l)).map(l=>l.split('retry: ')[1]);
+ result.firmware=lines.filter(l=>firmwareFailure.test(l)||/Cannot start peer worker|esp-aes: Failed to allocate memory|Error creating RestrictedPinnedToCore|MQTT.*队列不可用/.test(l)).slice(-12);
+ const wentSilent=!result.pass&&!result.rang&&!result.deviceTimes?.connected&&noDelivery.test(result.reason||'');
+ consecutiveUndelivered=wentSilent?consecutiveUndelivered+1:0;
+ const ts=line=>line?.slice(0,26);
+ result.deviceTimes={ring:ts(lines.find(l=>offerCached.test(l)||/reason=local_ring/.test(l))),answered:ts(lines.find(l=>deviceAnswer.test(l)||/reason=peer_accepted/.test(l))),connected:ts(lines.find(l=>dtlsOk.test(l))),closed:ts(lines.find(l=>mediaClose.test(l)))};
+ if(!result.pass)result.serialEvidence=lines.filter(l=>!/(?:MQTT (?:UP|SUB)|\{"|psw:|user:|credential)/i.test(l)&&/通话状态切换|Offer cached|PeerConnectionState|Channel bind|Connection OK|LocalIndication|PeerIndication|Failed to send Permission Request|WIFI_ICE:|ICE 应答|ICE 控制包|DTLS:|AT_(?:RX_)?DIAG|UART.*overflow|Panic|Guru Meditation|AFE.*full|webrtc_connect_failed|network_4g: 网络状态|Send A:|关闭媒体连接|远端挂断收尾完成|Disconnecting/.test(l)).slice(-85);
+ result.endpoints=await Promise.all(clients.map(async(c,i)=>({name:c.name,state:await state(c).catch(error=>({error:error.message})),signals:c.history.slice(offsets[i]).filter(m=>!['ice_response','ice_request','candidate','telemetry'].includes(m.type)),errors:c.errors.slice()})));
+ if (report.rounds.length%5===0 && (await state(clients[0])).peer==='none') {
+  const heapAnchor=await mark().catch(()=>'');
+  await command('i').catch(()=>{});await sleep(500);
+  const points=await since(heapAnchor).catch(()=>[]);
+  const heap=points.findLast(l=>/SYS_STATE: MEM Avail:/.test(l))?.match(/IRam:(\d+).*PSRam:(\d+)/);
+  if(heap)result.idleHeap={internal:Number(heap[1]),psram:Number(heap[2])};
+ }
+ report.rounds.push(result); delete report.current; await save();
+ console.log((result.pass?'PASS':'FAIL')+' '+name+': '+(result.reason||JSON.stringify({holdMs:result.holdMs,hangupMs:result.hangupMs,winner:result.winner,rejected:result.rejected}))+(result.firmware.length?' [firmware log captured]':''));
+ if(stopOnPanic&&result.firmware.some(l=>/Guru Meditation|Interrupt wdt timeout/.test(l))) throw Error('ESP32 panic stopped the suite');
+ await sleep(report.targetMinutes ? Math.max(2800, 13500-(Date.now()-t)) : 3000);
+}
+async function single(c,a){
+ await click(c,'btnCall');await waitOffer(a); await command('cmd answer');
+ await until(async()=> (await since(a)).some(l=>deviceAnswer.test(l)), '设备未执行接听');
+ return hold(c,a,await linked(c,a));
+}
+async function save(){
+ await fs.writeFile(path+'.next',JSON.stringify(report,null,2));
+ await fs.rename(path+'.next',path);
+}
+try {
+ assert((await fs.readFile('build/esp32-real-call-live.log','utf8')).slice(-4000000).includes('Test playback muted'),'未确认设备使用静音测试固件');
+ const e=await add(edge,'Edge-A'), f=await add(ff,edgeOnly?'Edge-B':'Firefox-B'), g=await add(ff,edgeOnly?'Edge-C':'Firefox-C');
+ const simultaneous=async(a,t)=>{
+  await Promise.all(clients.map(c=>click(c,'btnCall')));
+  await until(()=>clients.filter(c=>reject(c,t,'busy')).length>=2,'没有向两个竞争来电返回占线',9000);
+  const busy=clients.filter(c=>reject(c,t,'busy'));assert.equal(busy.length,2);
+  const winner=clients.find(c=>!busy.includes(c));await waitOffer(a);await command('cmd answer');
+  return {winner:winner.name,rejected:busy.map(c=>c.name),...await hold(winner,a,await linked(winner,a))};
+ };
+ const duringCall=async(a)=>{
+  await click(f,'btnCall');await waitOffer(a);await command('cmd answer');const at=await linked(f,a);
+  return {winner:f.name,rejected:[e.name,g.name],...await hold(f,a,at,async()=>{
+   await Promise.all([click(e,'btnCall'),click(g,'btnCall')]);
+   await until(()=>reject(e,at,'busy')&&reject(g,at,'busy'),'通话中后来两端未收到占线',2800);
+   assert.equal((await state(f)).peer,'connected','后来来电抢断了原通话');
+  })};
+ };
+ const answerRace=async(a,t)=>{
+  await command('cmd ring');
+  await until(async()=> (await Promise.all(clients.map(state))).every(s=>s.answer),'没有全部收到可接听来电',9500);
+  const ids=clients.map(c=>incoming(c)?.id);assert(ids[0]&&new Set(ids).size===1,'不同端未收到同一来电ID');
+  await Promise.allSettled(clients.map(c=>click(c,'btnAnswer')));
+  await until(()=>clients.filter(c=>reject(c,t,'answered_elsewhere')).length>=2,'其他两端没有收到已接听提示',9500);
+  const losers=clients.filter(c=>reject(c,t,'answered_elsewhere'));
+  const winner=clients.find(c=>!losers.includes(c));
+  const res=await hold(winner,a,await linked(winner,a),async()=>{
+   for(const c of losers){const s=await state(c);assert(!s.answer&&!s.hangup&&s.peer==='none',c.name+' 落败后仍有媒体/操作');}
+  });
+  assert.equal((await since(a)).filter(l=>dtlsOk.test(l)).length,1,'设备建立多条媒体连接');
+  for(const c of losers){const lost=reject(c,t,'answered_elsewhere');assert(!c.history.some(m=>m.dir==='out'&&['answer','bye','customized'].includes(m.type)&&m.t>lost.t),'抢接失败后仍发出了旧消息');}
+  return {winner:winner.name,rejected:losers.map(c=>c.name),...res};
+ };
+ const rejectThenAnswer=async(a,t)=>{
+  await command('cmd ring');await until(async()=> (await Promise.all(clients.map(state))).every(s=>s.answer),'没有全部收到可接听来电');
+  await click(e,'btnReject');await sleep(350);assert((await state(f)).answer&&(await state(g)).answer,'一端拒接影响其他来电端');
+  await click(f,'btnAnswer');await until(()=>reject(g,t,'answered_elsewhere'),'第三端没有收到已接听提示');
+  return {winner:f.name,rejected:[e.name,g.name],...await hold(f,a,await linked(f,a))};
+ };
+ const callerFirst=async(a,t)=>{
+  await click(f,'btnCall');await waitOffer(a);
+  await command('cmd ring');
+  await until(async()=> (await since(a)).some(l=>/当前状态 incoming 不允许再次呼出/.test(l)),'设备没有保留先到的来电');
+  assert(!reject(f,t,'crossed'),'首个来电被误判为交叉');
+  await command('cmd answer');
+  return {winner:f.name,firstCallPreserved:true,...await hold(f,a,await linked(f,a))};
+ };
+ const crossed=async(a,t)=>{
+  f.captureOffer=true;
+  await click(f,'btnCall');
+  await until(()=>f.releaseOffer,'测试没有截获网页呼叫');
+  await command('cmd ring');
+  await until(async()=> (await since(a)).some(l=>/reason=local_ring/.test(l)),'设备未先开始呼出');
+  const forward=f.releaseOffer;f.releaseOffer=null;forward();
+  await until(()=>reject(f,t,'crossed'),'交叉呼叫没有收到明确的重拨提示',9000);
+  await until(async()=> (await state(f)).status==='双方同时呼叫，请重拨','页面没有显示交叉呼叫提示',2500);
+  assert.equal((await since(a)).filter(l=>dtlsOk.test(l)).length,0,'交叉呼叫错误建立了媒体');
+  assert(!f.history.some(m=>m.dir==='in'&&m.type==='answer'&&m.t>=t),'取消期间仍将旧信令发为应答');
+  assert((await since(a)).some(l=>/Canceling crossed incoming and outgoing calls|Received reject, closing connection/.test(l)),'ESP32没有退出交叉呼叫');
+  await sleep(2800);const next=await mark();
+  const result=await single(f,next);
+  return {winner:f.name,resolvedWithoutMedia:true,redialPassed:true,...result};
+ };
+ const steadyCases=[['Edge 单端保持通话',a=>steadyCall(e,a)],['Firefox 单端保持通话',a=>steadyCall(g,a)]];
+ const shortCases=[
+ ['Edge 呼入',a=>single(e,a)], [edgeOnly?'Edge 第二端呼入':'Firefox 呼入',a=>single(f,a)],
+ ['三端同时呼入',simultaneous], ['设备呼出、三端抢接',answerRace],
+ ['Edge 呼入',a=>single(e,a)], ['通话中两端插呼',duringCall],
+ [edgeOnly?'Edge 第三端呼入':'Firefox 呼入',a=>single(g,a)], ['设备呼出、一端拒接另一端接听',rejectThenAnswer],
+ ['Edge 呼入',a=>single(e,a)], ['三端同时呼入',simultaneous],
+ ['真正交叉呼叫后重拨',crossed], ['设备呼出、三端抢接',answerRace], ['保留先到来电并接听',callerFirst]
+ ];
+ const selectedSteady=edgeOnly?steadyCases.slice(0,1):process.env.VOICE_TEST_ONLY_FIREFOX==='1'?steadyCases.slice(1):steadyCases;
+ const cases=steadyMs&&!steadyFirst?selectedSteady:shortCases;
+ report.phase='running'; report.testStarted=new Date().toISOString(); await save();
+ let outage=null,lastHourly=0,readiness='starting';
+ async function snapshot() {
+  const hour=Math.floor(Date.now()/3600000);
+  if(lastHourly===hour)return;
+  const rounds=report.rounds.filter(r=>Date.parse(r.start)>=Date.now()-3600000);
+  const failures={};for(const r of rounds)if(!r.pass){const reason=r.reason?.split('\n')[0]||'unknown';failures[reason]=(failures[reason]||0)+1;}
+  await fs.appendFile(process.env.VOICE_TEST_HOURLY,JSON.stringify({at:new Date().toISOString(),checked:rounds.length,passed:rounds.filter(r=>r.pass).length,failures,permissionRetries:rounds.flatMap(r=>r.turnPermissionRetries||[]),readiness,active:report.current?.name??null,outage:outage?.since??null})+'\n');
+  lastHourly=hour;
+ }
+ const hourly=setInterval(()=>snapshot().catch(e=>console.error('Hourly summary:',e.message)),10000);hourly.unref();
+ async function verifySignaling() {
+  const a=await mark();
+  const started=Date.now();
+  const probe={at:new Date(started).toISOString(),ok:false};
+  try{
+   await click(e,'btnCall');await waitOffer(a);probe.ok=true;
+  } catch(error) {probe.reason=error.message.split('\n')[0];}
+  finally{await cleanup(a).catch(()=>{});await fs.appendFile(path.replace(/\.json$/, '.probes.jsonl'),JSON.stringify(probe)+'\n');}
+  if(!probe.ok)throw Error('呼叫信令未送达，等待设备恢复');
+ }
+ async function requireOnline() {
+  while(Date.now()+35000<deadline && !(stopFile&&existsSync(stopFile))) {
+   try{
+    const lines=await logs();const last=lines.at(-1)||'',clock=Date.parse(last.split(' ')[0]);
+    if(/Entering gdb stub|Guru Meditation/.test(last))throw Error('device panic');
+    if(!Number.isFinite(clock)||Date.now()-clock>30000)throw Error('device console inactive');
+    const lastBoot=lines.findLastIndex(l=>/rst:0x|Guru Meditation/.test(l));
+    if(lastBoot>=0 && !lines.slice(lastBoot+1).some(l=>/RADAR_TELEMETRY: published|MQTT.*订阅成功/.test(l)))throw Error('device still reconnecting after reset');
+    if(consecutiveUndelivered>=3){await verifySignaling(); consecutiveUndelivered=0;}
+    if(outage){outage.restored=new Date().toISOString();outage=null;await save();}
+    readiness='online';await snapshot();return true;
+   } catch(error){
+    readiness=error.message;
+    if(!outage){outage={since:new Date().toISOString(),reason:readiness};(report.serviceOutages??=[]).push(outage);await save();}
+    await idleFor(consecutiveUndelivered>=3 ? 120000 : 10000);
+   }
+  }
+  return false;
+ }
+ const deviceReject=async(a,t)=>{
+  const client=e;
+  await click(client,'btnCall');await waitOffer(a);await command('cmd reject');
+  const response=await until(()=>client.history.find(m=>m.dir==='in'&&m.type==='reject'&&m.t>=t),'网页未收到设备拒接结果',9000);
+  assert(!(await since(a)).some(l=>dtlsOk.test(l)),'拒接仍建立了媒体');
+  return {rejectReason:response.reason||null};
+ };
+ const cancelIncoming=async(a)=>{
+  await click(e,'btnCall');await waitOffer(a);await click(e,'btnHangup');
+  await until(async()=> (await since(a)).some(l=>/Received bye|reason=remote_bye|远端挂断收尾完成/.test(l)),'设备未收到来电取消',7000);
+  assert(!(await since(a)).some(l=>dtlsOk.test(l)),'取消仍建立了媒体');
+  return {canceled:true};
+ };
+ const short=[...shortCases,['设备拒接',deviceReject],['网页拨出后取消',cancelIncoming]];
+ const regular=[...short, ['设备呼出、Edge 接听',async a=>{await command('cmd ring');await until(async()=>(await state(e)).answer,'网页未收到设备来电');await click(e,'btnAnswer');return hold(e,a,await linked(e,a));}]];
+ let i=0, cycle=0;
+ async function idleFor(ms) {
+  let anchor=await mark().catch(()=>''), absent=false;
+  const target=Math.min(deadline,Date.now()+ms);
+  while(Date.now()<target && !(stopFile&&existsSync(stopFile))){
+   await sleep(Math.min(5000,target-Date.now()));
+   try{const newer=await since(anchor);anchor=newer.at(-1)||anchor;if(absent){report.idleEvents??=[];report.idleEvents.push({at:new Date().toISOString(),kind:'console-restored'});await save();}absent=false;const text=newer.filter(l=>/Guru Meditation|Brownout detector|rst:0x|wifi:state:.*-> init|VOICE_AFE: Reserved/.test(l));if(text.length){report.idleEvents??=[];report.idleEvents.push(...text.map(line=>({at:line.slice(0,26),kind:'device-event',detail:line.slice(27,240)})));await save();}}catch{if(!absent){absent=true;report.idleEvents??=[];report.idleEvents.push({at:new Date().toISOString(),kind:'console-unavailable'});await save();}}
+  }
+ }
+ const active=()=>Date.now()+35000<deadline && !(stopFile&&existsSync(stopFile));
+ const attempt=async(name,fn)=>{
+  try{await run(`${++i}. ${name}`,fn);}
+  catch(error){report.runnerErrors??=[];report.runnerErrors.push({at:new Date().toISOString(),scenario:name,reason:error.message.split('\n')[0]});delete report.current;await save();await idleFor(20000);}
+ };
+ const targetShort=Number(process.env.VOICE_TEST_ROUNDS||100);
+ const testLong=async(deviceCalls)=>{
+  if(!active()||!await requireOnline()||deadline-Date.now()<longDuration+45000)return false;
+  steadyMs=longDuration;
+  process.env.VOICE_TEST_DEVICE_CALLS=deviceCalls?'1':'0';
+  await attempt(`${deviceCalls?'设备呼出':'Edge 呼入'} ${longDuration/60000} 分钟`,a=>steadyCall(e,a));
+  return true;
+ };
+ let shortDone=0,longDone=0;
+ while(shortDone<targetShort && active()){
+  if(!await requireOnline())break;
+  const [name,fn]=regular[shortDone%regular.length];
+  await attempt(name,fn);shortDone++;
+  if(oneLong){
+   if(shortDone===Math.min(8,targetShort) && await testLong(oneLong==='device'))longDone++;
+  }else{
+   if(shortDone===8 && await testLong(false))longDone++;
+   if(shortDone===Math.ceil(targetShort/2) && await testLong(true))longDone++;
+  }
+ }
+ report.shortAttempted=shortDone;
+ report.longAttempted=longDone;
+ clearInterval(hourly);
+ report.phase=stopFile&&existsSync(stopFile)?'stopped':shortDone===targetShort&&longDone===(oneLong?1:2)?'complete':'incomplete';
+
+} catch(error) {
+ report.phase='interrupted';report.interruption=error.message;process.exitCode=1;
+} finally {
+ await Promise.allSettled([...new Set([edge,ff])].map(browser=>browser.close()));
+ traceSocket?.close();traceUp?.close();
+ report.finished=new Date().toISOString();delete report.current;await save();
+ console.log('DONE',report.rounds.filter(r=>r.pass).length,'/',report.rounds.length,path);
+}
