@@ -87,6 +87,13 @@ ice_udp_command += ["-std=c++17", "-I", str(root / "main"),
 subprocess.run(ice_udp_command, check=True, cwd=root)
 subprocess.run([str(ice_udp_binary)], check=True, cwd=root, timeout=30)
 
+turn_binary = output / ("test_turn_channel_renewal.exe" if sys.platform == "win32" else "test_turn_channel_renewal")
+turn_command = ota_command[:2] if Path(compiler).stem == "zig" else ota_command[:1]
+turn_command += ["-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(root / "main"),
+                 str(root / "tests/host/test_turn_channel_renewal.cpp"), "-o", str(turn_binary)]
+subprocess.run(turn_command, check=True, cwd=root)
+subprocess.run([str(turn_binary)], check=True, cwd=root, timeout=30)
+
 server_switch_binary = output / ("test_server_switch_policy.exe" if sys.platform == "win32" else "test_server_switch_policy")
 server_switch_command = ota_command[:2] if Path(compiler).stem == "zig" else ota_command[:1]
 server_switch_command += ["-std=c++17", "-I", str(root / "main"),
