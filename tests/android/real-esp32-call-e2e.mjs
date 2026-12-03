@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { writeState } from './state-file.mjs';
+import { readAppUi } from './app-ui.mjs';
 import { DeviceReceiveTrend } from '../../tools/voice-stability/rtp-trend.mjs';
 
 const args = process.argv.slice(2);
@@ -41,11 +42,7 @@ const adb = (...values) => new Promise((resolve, reject) => execFile(
   process.env.VOICE_TEST_ADB || 'adb', ['-s', process.env.VOICE_TEST_SERIAL || 'emulator-5556', ...values],
   { encoding: 'utf8', timeout: 15000 }, (error, out) => error ? reject(error) : resolve(out)));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const ui = async () => {
-  const result = await adb('shell', 'uiautomator', 'dump', '/sdcard/voice-real-test.xml');
-  if (!result.includes('dumped')) return '';
-  return adb('shell', 'cat', '/sdcard/voice-real-test.xml');
-};
+const ui = () => readAppUi(adb, pause, checkStop);
 const waitUi = async text => {
   const deadline = Date.now() + 25000;
   while (Date.now() < deadline) {
