@@ -6,6 +6,7 @@
 <style>
 :root{font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#e1e8f2;background:#0c1220;color-scheme:dark;--muted:#a7b8cf;--line:#2b3b54;--accent:#8fc4ff;--green:#83e5b1;--alert:#ffa6aa}*{box-sizing:border-box}body{margin:0}main{padding:0 0 20px}header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}h1{margin:0;font-size:20px}h2{font-size:17px;margin:0 0 12px}p{margin:0}.muted,small,th{color:var(--muted)}.tag{display:inline-block;border-radius:50px;padding:4px 12px;background:#193454;color:#a8d3ff;font-weight:650}.ok{color:var(--green)}.bad{color:var(--alert)}.hero{background:#102d54;color:#f8fbff;border-radius:14px;padding:20px;margin-bottom:14px;display:grid;gap:14px}.hero small{color:#bfd4ee}.hero .deck{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px}.hero strong{font-size:27px;font-variant-numeric:tabular-nums}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:14px}.card,section{padding:17px 20px;border:1px solid var(--line);background:#141d2c;border-radius:12px}.card strong{display:block;font-size:21px;overflow-wrap:anywhere}.card small{display:block;margin-bottom:3px}section{margin-bottom:14px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}.rows{display:grid;gap:7px}.item{border-top:1px solid var(--line);padding:9px 0}.item:first-child{border:0}.item span{display:block;overflow-wrap:anywhere}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}th,td{padding:7px 10px;border-bottom:1px solid var(--line)}tr:last-child td{border-bottom:0}progress{width:100%;height:12px;border:0;border-radius:20px;overflow:hidden;background:#294b76}progress::-webkit-progress-bar{background:#294b76}progress::-webkit-progress-value{background:#72d4c0;border-radius:10px}a{color:var(--accent)}details{color:var(--muted);overflow-wrap:anywhere}footer{display:flex;justify-content:space-between;flex-wrap:wrap;gap:5px}#offline[hidden]{display:none}#offline{background:#fff2d7;color:#734e07;border-radius:10px;padding:12px;margin:0 0 14px}@media(max-width:740px){.pair{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}.card,section{padding:13px}}
 .failure{margin:0;border-top:1px solid var(--line);padding:10px 0}.failure:first-child{border:0}.failure summary{cursor:pointer;color:#ffd1d4}.failure summary small{display:block;padding-left:15px}.failure-body{margin-top:8px}.failure pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0c1220;border:1px solid var(--line);border-radius:8px;padding:9px;margin:8px 0;max-height:240px;overflow:auto;font-size:12px;line-height:1.5}.failure h3{font-size:14px;margin:8px 0 3px}.failure article+article{border-top:1px solid var(--line);margin-top:14px}.failure-body p{font-size:13px}
+#older-issues{border-top:1px solid var(--line);padding-top:9px}#older-issues>summary{cursor:pointer;color:var(--accent)}
 .next-test{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}.next-test h2{margin-bottom:4px}.next-test strong{font-size:18px}.section-bar{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}.section-bar h2{margin:0}.section-bar select{font:inherit;background:#0c1220;color:inherit;border:1px solid var(--line);border-radius:6px;padding:4px 8px;max-width:100%}.call-case{min-width:165px;white-space:normal}.call-case small{display:block}.call-reason{white-space:normal;min-width:145px;max-width:270px;overflow-wrap:anywhere}.call-foot{display:block;margin-top:10px}
 </style>
 <main>
@@ -28,7 +29,9 @@
   </section>
   <div class="pair">
     <section><h2>长通话指标</h2><div id="metrics" class="rows">等待长通话采样</div><small>缓冲延迟和中继往返时间用于定位问题，不等于端到端听感延迟。</small></section>
-    <section><h2>失败样例</h2><div id="issues" class="rows muted">—</div></section>
+    <section id="issue-panel"><h2>失败样例</h2><div id="issues" class="rows muted">—</div>
+      <details id="older-issues" hidden><summary id="older-issues-label">较早的失败样例</summary><div id="older-issues-list" class="rows"></div></details>
+    </section>
   </div>
   <section aria-labelledby="recent-title">
     <div class="section-bar"><h2 id="recent-title">通话记录</h2><label class="muted" for="call-batch">查看批次 <select id="call-batch"><option value="">最近 30 条</option></select></label></div>
@@ -125,22 +128,27 @@ async function showFailure(issue, body){
     }
   }catch{delete body.dataset.loaded;body.textContent='暂时无法读取详情，重新展开可重试。';}
 }
+const issuePreviewLimit=5;
 let issueSignature;
 function renderIssues(items){
-  const container=$('issues'), signature=JSON.stringify(items);
+  const recent=$('issues'), older=$('older-issues-list'), signature=JSON.stringify(items);
   if(signature===issueSignature)return;
   issueSignature=signature;
-  const open=new Set([...container.querySelectorAll('details[open]')].map(d=>d.dataset.key));
-  container.replaceChildren();
-  for(const issue of items){
+  const open=new Set([...$('issue-panel').querySelectorAll('.failure[open]')].map(d=>d.dataset.key));
+  recent.replaceChildren();older.replaceChildren();
+  const olderCount=Math.max(0,items.length-issuePreviewLimit);
+  $('older-issues').hidden=olderCount===0;
+  put('older-issues-label',`较早的 ${olderCount} 条失败样例`);
+  for(const [index,issue] of items.entries()){
     const detail=document.createElement('details');detail.className='failure';detail.dataset.key=issue.key;
     const summary=addText(detail,'summary',`${issue.scenario} · ${issue.reason}`);
     addText(summary,'small',`${clock(issue.at)} · ${issue.count} 次 · 展开详情`);
     const body=addText(detail,'div','');body.className='failure-body';
     detail.addEventListener('toggle',()=>{if(detail.open)showFailure(issue,body);});
-    detail.open=open.has(issue.key);container.append(detail);
+    detail.open=open.has(issue.key);
+    (index<issuePreviewLimit?recent:older).append(detail);
   }
-  if(!items.length)container.textContent='暂无失败记录';
+  if(!items.length)recent.textContent='暂无失败记录';
 }
 function render(s){
   put('online',s.online?'串口在线':'串口无数据');$('online').className='tag '+(s.online?'ok':'bad');
