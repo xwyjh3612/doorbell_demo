@@ -138,6 +138,9 @@ class Watch:
         self.throttled_until = 0
         self.invalid = False
         self.next_review = self.state.get('next_review') or time.time() + args.review_minutes * 60
+        if self.state['checks']:
+            last_review = epoch(self.state['checks'][-1]['at'])
+            self.next_review = min(self.next_review, last_review + args.review_minutes * 60)
         self.web_version = ''
         self.revision = ''
         self.firmware = args.firmware
@@ -212,10 +215,11 @@ class Watch:
                                         failed=failed, online=self.online, active=self.active,
                                         new_issues=len(fresh), verified=self.state['verified']))
         del self.state['checks'][:-720]
-        if not self.args.thread or not fresh:
+        if not self.args.thread or (not fresh and not self.args.report_every_review):
             return
 
-        text = (f'语音对讲检查发现新异常：本周期通过 {passed} 项、失败 {failed} 项；'
+        title = '检查发现新异常' if fresh else '定时汇报'
+        text = (f'语音对讲{title}：本周期通过 {passed} 项、失败 {failed} 项；'
                 f'设备{"在线" if self.online else "离线"}；{MODE_LABELS[mode]}，'
                 f'连续通过批次累计 {self.state["verified"] / 3600:.2f}/{self.args.hours:g} 小时。')
         if self.active:
@@ -224,17 +228,20 @@ class Watch:
             local = datetime.fromtimestamp(self.state['resume_at']).strftime('%m-%d %H:%M')
             text += f'计划复测：{local}（本机时间）。'
         selected = fresh[:8]
-        text += '新异常：' + '；'.join(
-            f"{i['scenario']}：{i['reason']}（{i['report'] or '见本机状态页'}）" for i in selected) + '。'
-        text += ('请先看证据并复现；有修复就验证、提交 Git，涉及固件才在设备空闲并暂停拨测后刷机。'
-                 '继续按原定多日测试。')
+        if selected:
+            text += '新异常：' + '；'.join(
+                f"{i['scenario']}：{i['reason']}（{i['report'] or '见本机状态页'}）" for i in selected) + '。'
+            text += ('请先看证据并复现；有修复就验证、提交 Git，涉及固件才在设备空闲并暂停拨测后刷机。'
+                     '继续按原定多日测试。')
+        else:
+            text += '本周期无新增异常，简短回报即可。'
         text += f' 状态页 {STATUS_PAGE} 。'
 
         key = f'review-{int(now)}'
         for i in selected:
             self.state['queue'][i['key']] = {'status': 'bundled', 'at': stamp(now), 'with': key}
         status = self.enqueue(key, text)
-        if status != 'queued':
+        if selected and status != 'queued':
             for i in selected:
                 self.state['queue'][i['key']]['status'] = status
             self.save()
@@ -481,6 +488,8 @@ def main():
     parser.add_argument('--hours', type=float, default=10)
     parser.add_argument('--pause-hours', type=float, default=3)
     parser.add_argument('--review-minutes', type=float, default=60)
+    parser.add_argument('--report-every-review', action='store_true',
+                        help='Notify Codex after every review, even if no new issue was found')
     parser.add_argument('--long-minutes', type=float, default=30)
     parser.add_argument('--adopt', type=Path)
     parser.add_argument('--adopt-deadline', type=epoch, default=float('inf'))

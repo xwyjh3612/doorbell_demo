@@ -88,7 +88,8 @@ class QueueDeliveryTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.watch = watch_module.Watch(SimpleNamespace(
             state_dir=Path(directory.name), adopt=None, firmware='a' * 64, review_minutes=60,
-            hours=10, android_serial=None, thread='test', long_minutes=30, codex='codex.ps1'))
+            hours=10, android_serial=None, thread='test', long_minutes=30, codex='codex.ps1',
+            report_every_review=False))
         self.addCleanup(self.watch.lock.close)
 
     def test_explicit_daemon_rejection_retries_once_without_duplicate(self):
@@ -112,6 +113,16 @@ class QueueDeliveryTest(unittest.TestCase):
         check = watch_module.read_json(self.watch.dashboard)['checks'][0]
         self.assertEqual((check['passed'], check['failed'], check['new_issues']), (7, 0, 0))
         self.assertEqual(self.watch.next_review, 3700)
+
+    def test_periodic_mode_reports_even_without_issues(self):
+        self.watch.args.review_minutes = 25
+        self.watch.args.report_every_review = True
+        queued = subprocess.CompletedProcess([], 0, b'Queued message\n')
+        with patch.object(subprocess, 'run', return_value=queued) as run:
+            self.watch.review(100)
+        run.assert_called_once()
+        self.assertIn('本周期无新增异常', run.call_args.args[0][-1])
+        self.assertEqual(self.watch.next_review, 1600)
 
     def test_timeout_is_not_retried_but_a_new_issue_is_reported(self):
         self.watch.issue('test', 'first failure')
