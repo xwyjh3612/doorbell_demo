@@ -1,6 +1,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdio>
+#include <ctime>
 #include <deque>
 #include <functional>
 #include <list>
@@ -43,6 +44,7 @@ struct AtUart {
     bool receiving = false, query_fails = false, query_missing = false;
     int state = 3;
     unsigned commands = 0;
+    std::string last_publish;
     std::list<UrcCallback>::iterator RegisterUrcCallback(UrcCallback callback) {
         return callbacks.insert(callbacks.end(), std::move(callback));
     }
@@ -66,7 +68,10 @@ struct AtUart {
         return true;
     }
     bool SendCommandWithData(const std::string& command, unsigned timeout, bool,
-                             const char*, size_t) { return SendCommand(command, timeout); }
+                             const char* data, size_t size) {
+        if (command.starts_with("AT+MQTTPUB")) last_publish.assign(data, size);
+        return SendCommand(command, timeout);
+    }
     std::string DecodeHex(const std::string& data) { return data; }
 };
 #include "mqtt_interface_under_test.inc"
@@ -124,6 +129,20 @@ bool voice_server_management_message(const std::string&,const std::string&){retu
 namespace VoiceSignaling = Network4g;
 #include "mqtt_connection_handler_under_test.inc"
 #include "mqtt_setup_callbacks_under_test.inc"
+
+struct mqtt_sig_t {
+    const char *device_id = "test-device";
+    time_t pending_bye_at = 0;
+    char incoming_offer_from[32] = "caller";
+};
+void get_up_topic(char *topic, size_t size) { snprintf(topic, size, "up"); }
+void mqtt_sig_cancel_negotiation() {}
+#define CONFIG_VOICE_WIFI_TRANSPORT 1
+#include "mqtt_publish_bye_under_test.inc"
+#include "mqtt_flush_bye_under_test.inc"
+#include "mqtt_close_call_under_test.inc"
+#undef CONFIG_VOICE_WIFI_TRANSPORT
+
 static void drain() {
     while (!queued.empty()) {
         std::unique_ptr<MqttMessage> message(queued.front()); queued.pop_front();
@@ -180,4 +199,21 @@ int main() {
     uart->emit("MQTTURC", {{0,"publish"},{0,{}},{0,{}},{0,"down"},{5,{}},{5,{}},{0,"offer"}});
     assert(payload == "offer");
     puts("PASS: MQTT lifetime across 200 recoveries, concurrent readers, URC-only state, deferred callbacks and next offer");
+
+    mqtt_sig_t wifi_signaling;
+    g_mqtt_sig_handle = &wifi_signaling;
+    client->Disconnect();
+    mqtt_sig_close_call();
+    const auto hangup_at = wifi_signaling.pending_bye_at;
+    assert(hangup_at && !wifi_signaling.incoming_offer_from[0]);
+    flush_pending_bye(&wifi_signaling, client);
+    assert(wifi_signaling.pending_bye_at == hangup_at && uart->last_publish.empty());
+    assert(client->Connect("host",1883,"id","user",""));
+    flush_pending_bye(&wifi_signaling, client);
+    assert(wifi_signaling.pending_bye_at == 0);
+    assert(uart->last_publish == "{\"type\":\"bye\",\"from\":\"test-device\",\"timestamp\":" + std::to_string(hangup_at) + "}");
+    const auto commands_after_replay = uart->commands;
+    flush_pending_bye(&wifi_signaling, client);
+    assert(commands_after_replay == uart->commands);
+    puts("PASS: Wi-Fi offline hangup survives reconnect and replays once with its original timestamp");
 }

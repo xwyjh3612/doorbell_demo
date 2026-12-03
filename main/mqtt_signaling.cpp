@@ -165,6 +165,9 @@ typedef struct {
     bool pending_offer_waiting;
     char *pending_candidates[10];
     int pending_candidate_count;
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    time_t pending_bye_at;
+#endif
 } mqtt_sig_t;
 
 static void set_sdp_direction(mqtt_sig_t *sg, SdpDirection direction)
@@ -369,6 +372,30 @@ void mqtt_sig_reject_crossed_call(void)
     mqtt_sig_reject_call_impl(true);
 }
 
+static bool publish_bye(mqtt_sig_t *sg, Mqtt *mqtt, time_t ended_at)
+{
+    if (!mqtt || !mqtt->IsConnected()) return false;
+    char topic[128];
+    char payload[128];
+    get_up_topic(topic, sizeof(topic));
+    snprintf(payload, sizeof(payload),
+             "{\"type\":\"bye\",\"from\":\"%s\",\"timestamp\":%ld}",
+             sg->device_id, (long)ended_at);
+    if (!mqtt->Publish(topic, payload, 1)) return false;
+    ESP_LOGI(TAG, "Bye sent: %s", payload);
+    return true;
+}
+
+#if CONFIG_VOICE_WIFI_TRANSPORT
+static void flush_pending_bye(mqtt_sig_t *sg, Mqtt *mqtt)
+{
+    if (sg->pending_bye_at && publish_bye(sg, mqtt, sg->pending_bye_at)) {
+        sg->pending_bye_at = 0;
+        ESP_LOGI(TAG, "Replayed hangup after Wi-Fi reconnect");
+    }
+}
+#endif
+
 void mqtt_sig_close_call(void)
 {
     extern esp_peer_signaling_handle_t g_mqtt_sig_handle;
@@ -383,22 +410,15 @@ void mqtt_sig_close_call(void)
     ESP_LOGI(TAG, "Closing call");
     mqtt_sig_cancel_negotiation();
     
-    Mqtt* mqtt = VoiceSignaling::GetMqttInstance();
-    if (!mqtt || !mqtt->IsConnected()) {
-        ESP_LOGE(TAG, "MQTT not connected");
-        return;
-    }
-    
-    char topic[128];
-    char payload[128];
-    get_up_topic(topic, sizeof(topic));
-    snprintf(payload, sizeof(payload), 
-             "{\"type\":\"bye\",\"from\":\"%s\",\"timestamp\":%ld}",
-             sg->device_id, (long)time(NULL));
-    
-    mqtt->Publish(topic, payload, 1);
-    ESP_LOGI(TAG, "Bye sent: %s", payload);
-    
+    Mqtt *mqtt = VoiceSignaling::GetMqttInstance();
+    const time_t ended_at = time(NULL);
+    const bool sent = publish_bye(sg, mqtt, ended_at);
+#if CONFIG_VOICE_WIFI_TRANSPORT
+    sg->pending_bye_at = sent ? 0 : ended_at;
+    if (!sent) ESP_LOGW(TAG, "Hangup pending until Wi-Fi MQTT reconnects");
+#else
+    if (!sent) ESP_LOGW(TAG, "MQTT hangup publish failed");
+#endif
     sg->incoming_offer_from[0] = '\0';
 }
 
@@ -852,7 +872,10 @@ void mqtt_sig_restart(void)
     
     if (g_mqtt_sig_handle != NULL) {
         mqtt_sig_t *sg = (mqtt_sig_t *)g_mqtt_sig_handle;
-        
+#if CONFIG_VOICE_WIFI_TRANSPORT
+        // Clear the old server route before accepting signaling for a new call.
+        flush_pending_bye(sg, mqtt);
+#endif
         char topic[128];
         get_down_topic(topic, sizeof(topic));
         mqtt->Subscribe(topic, 1);

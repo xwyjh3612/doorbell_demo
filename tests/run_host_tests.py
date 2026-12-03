@@ -217,6 +217,9 @@ for name, text, signature in (
     ("mqtt_connection_dispatch_under_test.inc", signaling_source, "static void dispatch_mqtt_connection(bool connected)\n{"),
     ("mqtt_connection_handler_under_test.inc", signaling_source, "static void mqtt_connection_handler(bool connected)\n{"),
     ("mqtt_setup_callbacks_under_test.inc", signaling_source, "static void setup_mqtt_callbacks(void)\n{"),
+    ("mqtt_publish_bye_under_test.inc", signaling_source, "static bool publish_bye("),
+    ("mqtt_flush_bye_under_test.inc", signaling_source, "static void flush_pending_bye("),
+    ("mqtt_close_call_under_test.inc", signaling_source, "void mqtt_sig_close_call(void)\n{"),
 ):
     (output / name).write_text(production_function(text, signature), encoding="utf-8")
 mqtt_binary = output / ("test_mqtt_recovery.exe" if sys.platform == "win32" else "test_mqtt_recovery")
