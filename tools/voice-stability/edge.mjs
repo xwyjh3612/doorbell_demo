@@ -6,6 +6,7 @@ import {createSocket} from 'node:dgram';
 import {DeviceReceiveTrend} from './rtp-trend.mjs';
 import {bounded,recoverPage} from './browser-health.mjs';
 import {writeReport} from './report-file.mjs';
+import {waitForBrowserOffer} from './browser-dial.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
@@ -111,6 +112,17 @@ async function openPage(c){
  await page.goto(url);await page.waitForFunction(()=>registered&&ws?.readyState===WebSocket.OPEN,{},{timeout:10000});
 }
 const click=(c,id)=>c.page.locator('#'+id).click({timeout:2200});
+async function dial(c, captured=false){
+ const offset=c.history.length;
+ await click(c,'btnCall');
+ await waitForBrowserOffer(async()=>(await state(c)).status,
+  ()=>captured ? Boolean(c.releaseOffer) : c.history.slice(offset).some(m=>m.dir==='out'&&m.type==='offer'), until,c.name);
+}
+async function dialTogether(callers){
+ const results=await Promise.allSettled(callers.map(c=>dial(c)));
+ const failure=results.find(r=>r.status==='rejected');
+ if(failure)throw failure.reason;
+}
 const incoming=c=>c.history.findLast(e=>e.dir==='in'&&e.type==='offer');
 const reject=(c,t,reason)=>c.history.find(e=>e.t>=t&&e.dir==='in'&&e.type==='reject'&&e.reason===reason);
 const dtlsOk=/reason=webrtc_connected/;
@@ -176,7 +188,7 @@ async function hold(c,a,connectedAt,whileActive=async()=>{}){
 async function steadyCall(c,a){
  if(process.env.VOICE_TEST_DEVICE_CALLS==='1'){
   await command('cmd ring');await until(async()=>(await state(c)).answer,'网页没有收到来电');await click(c,'btnAnswer');
- }else{await click(c,'btnCall');await waitOffer(a);await command('cmd answer');}
+ }else{await dial(c);await waitOffer(a);await command('cmd answer');}
  const started=await linked(c,a), samples=[];
  report.current.samples=samples;
  const deviceReceiveTrend=new DeviceReceiveTrend();
@@ -292,7 +304,7 @@ async function run(name,fn){
  await sleep(report.targetMinutes ? Math.max(2800, 13500-(Date.now()-t)) : 3000);
 }
 async function single(c,a){
- await click(c,'btnCall');await waitOffer(a); await command('cmd answer');
+ await dial(c);await waitOffer(a); await command('cmd answer');
  await until(async()=> (await since(a)).some(l=>deviceAnswer.test(l)), '设备未执行接听');
  return hold(c,a,await linked(c,a));
 }
@@ -301,16 +313,16 @@ try {
  assert((await fs.readFile('build/esp32-real-call-live.log','utf8')).slice(-4000000).includes('Test playback muted'),'未确认设备使用静音测试固件');
  const e=await add(edge,'Edge-A'), f=await add(ff,edgeOnly?'Edge-B':'Firefox-B'), g=await add(ff,edgeOnly?'Edge-C':'Firefox-C');
  const simultaneous=async(a,t)=>{
-  await Promise.all(clients.map(c=>click(c,'btnCall')));
+  await dialTogether(clients);
   await until(()=>clients.filter(c=>reject(c,t,'busy')).length>=2,'没有向两个竞争来电返回占线',9000);
   const busy=clients.filter(c=>reject(c,t,'busy'));assert.equal(busy.length,2);
   const winner=clients.find(c=>!busy.includes(c));await waitOffer(a);await command('cmd answer');
   return {winner:winner.name,rejected:busy.map(c=>c.name),...await hold(winner,a,await linked(winner,a))};
  };
  const duringCall=async(a)=>{
-  await click(f,'btnCall');await waitOffer(a);await command('cmd answer');const at=await linked(f,a);
+  await dial(f);await waitOffer(a);await command('cmd answer');const at=await linked(f,a);
   return {winner:f.name,rejected:[e.name,g.name],...await hold(f,a,at,async()=>{
-   await Promise.all([click(e,'btnCall'),click(g,'btnCall')]);
+   await dialTogether([e,g]);
    await until(()=>reject(e,at,'busy')&&reject(g,at,'busy'),'通话中后来两端未收到占线',2800);
    assert.equal((await state(f)).peer,'connected','后来来电抢断了原通话');
   })};
@@ -337,7 +349,7 @@ try {
   return {winner:f.name,rejected:[e.name,g.name],...await hold(f,a,await linked(f,a))};
  };
  const callerFirst=async(a,t)=>{
-  await click(f,'btnCall');await waitOffer(a);
+  await dial(f);await waitOffer(a);
   await command('cmd ring');
   await until(async()=> (await since(a)).some(l=>/当前状态 incoming 不允许再次呼出/.test(l)),'设备没有保留先到的来电');
   assert(!reject(f,t,'crossed'),'首个来电被误判为交叉');
@@ -346,8 +358,7 @@ try {
  };
  const crossed=async(a,t)=>{
   f.captureOffer=true;
-  await click(f,'btnCall');
-  await until(()=>f.releaseOffer,'测试没有截获网页呼叫');
+  await dial(f,true);
   await command('cmd ring');
   await until(async()=> (await since(a)).some(l=>/reason=local_ring/.test(l)),'设备未先开始呼出');
   const forward=f.releaseOffer;f.releaseOffer=null;forward();
@@ -387,10 +398,10 @@ try {
   const started=Date.now();
   const probe={at:new Date(started).toISOString(),ok:false};
   try{
-   await click(e,'btnCall');await waitOffer(a);probe.ok=true;
+   await dial(e);await waitOffer(a);probe.ok=true;
   } catch(error) {probe.reason=error.message.split('\n')[0];}
   finally{await cleanup(a).catch(()=>{});await fs.appendFile(path.replace(/\.json$/, '.probes.jsonl'),JSON.stringify(probe)+'\n');}
-  if(!probe.ok)throw Error('呼叫信令未送达，等待设备恢复');
+  if(!probe.ok)throw Error(probe.reason);
  }
  async function requireOnline() {
   while(Date.now()+35000<deadline && !(stopFile&&existsSync(stopFile))) {
@@ -413,13 +424,13 @@ try {
  }
  const deviceReject=async(a,t)=>{
   const client=e;
-  await click(client,'btnCall');await waitOffer(a);await command('cmd reject');
+  await dial(client);await waitOffer(a);await command('cmd reject');
   const response=await until(()=>client.history.find(m=>m.dir==='in'&&m.type==='reject'&&m.t>=t),'网页未收到设备拒接结果',9000);
   assert(!(await since(a)).some(l=>dtlsOk.test(l)),'拒接仍建立了媒体');
   return {rejectReason:response.reason||null};
  };
  const cancelIncoming=async(a)=>{
-  await click(e,'btnCall');await waitOffer(a);await click(e,'btnHangup');
+  await dial(e);await waitOffer(a);await click(e,'btnHangup');
   await until(async()=> (await since(a)).some(l=>/Received bye|reason=remote_bye|远端挂断收尾完成/.test(l)),'设备未收到来电取消',7000);
   assert(!(await since(a)).some(l=>dtlsOk.test(l)),'取消仍建立了媒体');
   return {canceled:true};
