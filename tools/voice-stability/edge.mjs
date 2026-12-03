@@ -140,6 +140,7 @@ const dtlsOk=/reason=webrtc_connected/;
 const audio=/Send A:-?\d+ \[([1-9]\d*):[1-9]\d*\] Recv A:-?\d+ \[([1-9]\d*):[1-9]\d*\]/;
 const deviceAnswer=/reason=local_answer/;
 const offerCached=/Offer cached, waiting for user/;
+const turnChannelEvent=/AGENT:.*(?:send Channel Bind Request|Receive Channel bind response)|WIFI_ICE: TURN (?:ChannelBind|IPv4 channel confirmed|channel renewed|using Send Indication)/;
 const firmwareFailure=/Brownout detector|rst:0x|Ringbuffer.*full|Error create task.*afe_open|VOICE_AFE: start result=-|Guru Meditation|Interrupt wdt timeout|PeerConnectionState: 8|DTLS: Server handshake return -0x7080|reason=webrtc_connect_failed|网络状态: 已断开|WIFI.*disconnect/i;
 const mediaClose=/远端挂断收尾完成|VOICE_AFE: stop result=0|当前已经空闲|reason=(?:remote_bye|local_close|remote_reject|call_timeout)/;
 const peerStats=c=>evalPage(c,async()=>{
@@ -202,8 +203,9 @@ async function steadyCall(c,a){
  }else{await dial(c);await waitOffer(a);await command('cmd answer');}
  const started=await linked(c,a), samples=[];
  report.current.samples=samples;
+ const turnEvents=report.current.turnEvents=[];
  const deviceReceiveTrend=new DeviceReceiveTrend();
- let lastSerial=await mark(), previous, lastRx=0, lastTx=0, lastDevice=0;
+ let lastSerial=a, previous, lastRx=0, lastTx=0, lastDevice=0;
  let lastBrowser=0, lastStats=0, highDelay=0, growingDeviceDelay=0;
  for(;;){
   const elapsed=Date.now()-started;
@@ -226,6 +228,7 @@ async function steadyCall(c,a){
     tx:rows.filter(r=>r.type==='outbound-rtp'&&Number.isFinite(r.packetsSent)).map(r=>({id:r.id,n:r.packetsSent,bytes:r.bytesSent,t:r.timestamp}))};
   })]);
   const lines=serialRead.status==='fulfilled'?serialRead.value:[];
+  for(const line of lines)if(turnChannelEvent.test(line)&&turnEvents.length<48)turnEvents.push(line);
   const point=browserRead.status==='fulfilled'?browserRead.value:{error:String(browserRead.reason).split('\n')[0]};
   const lastMedia=lines.findLast(l=>audio.test(l));
   if(lastMedia)lastDevice=elapsed;
@@ -288,6 +291,7 @@ async function run(name,fn){
  try{Object.assign(result,await fn(a,t));result.pass=true;}
  catch(error){result.pass=false;result.reason=error.message;if(report.current.samples)result.samples=report.current.samples;if(report.current.rtpDiagnostic)result.rtpDiagnostic=report.current.rtpDiagnostic;result.beforeCleanup=await Promise.all(clients.map(async c=>({name:c.name,...await state(c).catch(()=>({pageUnavailable:true})),stats:await peerStats(c).catch(()=>null)})));await cleanup(a).catch(e=>result.cleanupError=e.message);}
  if(report.current.mediaSetup)result.mediaSetup=report.current.mediaSetup;
+ if(report.current.turnEvents)result.turnEvents=report.current.turnEvents;
  result.durationMs=Date.now()-t;
  const lines=await since(a);
  result.rang=lines.some(l=>offerCached.test(l)); result.deviceAccepted=lines.some(l=>deviceAnswer.test(l));
