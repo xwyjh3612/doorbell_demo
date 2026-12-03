@@ -48,6 +48,15 @@ def read_json(path):
         return None
 
 
+def read_report(path):
+    try:
+        return read_json(path)
+    except MemoryError:
+        # A transient allocation failure while reading a worker snapshot must
+        # not take down the supervisor or interrupt the active call.
+        return None
+
+
 def write_json(path, value):
     swap = path.with_suffix('.next')
     swap.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
@@ -403,7 +412,7 @@ class Watch:
         self.seen = 0
         if self.adopt and self.state.get('report') == str(self.adopt):
             last_case = self.state.get('last_case') or {}
-            rounds = (read_json(self.adopt) or {}).get('rounds', [])
+            rounds = (read_report(self.adopt) or {}).get('rounds', [])
             self.seen = next((i + 1 for i, row in enumerate(rounds) if row.get('start') == last_case.get('start')
                               and row.get('name') == last_case.get('name')), 0)
         if self.restart_cursor is None:
@@ -424,8 +433,9 @@ class Watch:
             if self.previous and not self.adopt:
                 self.takeover()
             elif self.adopt:
-                report = read_json(self.adopt) or {}
-                self.inspect(report)
+                report = read_report(self.adopt) or {}
+                if report:
+                    self.inspect(report)
                 if report.get('finished'):
                     self.complete(report, now, adopted=True)
                     self.adopt = None
@@ -437,7 +447,7 @@ class Watch:
                     else:
                         self.active = '前一批未正常收尾，需确认旧进程已退出'
             elif self.proc:
-                report = read_json(self.report_path)
+                report = read_report(self.report_path)
                 if report:
                     self.inspect(report)
                 if self.maintenance:

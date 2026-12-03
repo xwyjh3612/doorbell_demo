@@ -21,6 +21,17 @@ spec.loader.exec_module(watch_module)
 from codex_queue import DAEMON_QUEUE_ERROR
 
 
+class ReportReadTest(unittest.TestCase):
+    def test_report_can_be_read_again_after_allocation_failure(self):
+        report = {'phase': 'running', 'rounds': []}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'report.json'
+            path.write_text(json.dumps(report), encoding='utf-8')
+            with patch.object(Path, 'read_text', side_effect=MemoryError):
+                self.assertIsNone(watch_module.read_report(path))
+            self.assertEqual(watch_module.read_report(path), report)
+
+
 class SerialMaintenanceTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
