@@ -15,6 +15,8 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 通知入队失败可在 `build/voice-stability/queue.log` 查看原因。如果 Codex CLI 因本地 daemon 已运行而拒绝嵌入式连接，监督程序会用 `--remote unix://` 重试一次。超时或其他结果不明的失败不会自动重发，以免产生重复会话消息。
 
+自动刷机交接通过 `monitor-handoff.py --shell <PowerShell 可执行文件> --script <已验证的交接脚本> --manifest <固件清单>` 启动。交接脚本仍负责等待当前批次结束、确认设备空闲、刷机和恢复轮测。监测程序核对刷机校验记录与线上固件版本，并把结果记在 `build/voice-stability/maintenance-result.json`。失败会立即向同一 Codex 会话发送一条带日志路径的复查通知，成功只记结果，继续每小时汇报。
+
 Edge 在用例之间检查每个拨测页是否仍有响应。失去响应时只重建该端的浏览器会话，异常写入报告；已经失败的用例不会重跑或改成通过。媒体停流和音频延迟仍按原有规则检查。
 
 需要上板验证固件修复时，先创建 `build/voice-stability/maintenance`，确认当前 Node 测试进程结束且设备空闲，然后刷机。拨测退出后，计划内的串口断开和普通启动日志不会触发故障告警，维护也不计入连续正常时间。崩溃和欠压仍会记录；移除标记后，若串口仍未恢复，重新按 30 秒窗口告警。把实际刷入镜像的 SHA-256 写入 `build/voice-stability/firmware.sha256`，确认串口桥和设备上线后移除 `maintenance`。只改网页时走网页回归和发布即可。每次修复单独提交 Git。要停止监督程序，在同一目录创建 `stop`；当前批次退出后监督程序随之退出。删除 `stop` 后可重新启动，连续时间会从头计算。

@@ -8,7 +8,6 @@ import msvcrt
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -20,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 from voice_rotation import batch_plan
+from codex_queue import default_cli, deliver
 WEB = 'https://voice.2811.top/index2.html'
 STATUS_PAGE = 'http://127.0.0.1:18891/#stability'
 MODE_LABELS = {'soak': '连续拨测', 'idle': '计划空闲观察', 'recheck': '间隔后复测',
@@ -28,7 +28,6 @@ BRIDGE = 'http://127.0.0.1:18892/'
 POLL = 8
 MAX_GAP = 90
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
-DAEMON_QUEUE_ERROR = b'cannot queue through an embedded app server while a local app-server daemon is running'
 RESET_BANNER = re.compile(r'\brst:0x')
 CRASH = re.compile(r'Guru Meditation|Brownout detector|Interrupt wdt timeout|Entering gdb stub')
 FAULT = re.compile(r'Ringbuffer.*full|Cannot start peer worker|Failed to allocate memory|Error create task.*afe_open|VOICE_AFE: start result=-|网络状态: 已断开|wifi:state:.*-> init')
@@ -179,26 +178,7 @@ class Watch:
         # must not send the same message again on restart.
         attempts[key] = {'status': 'attempted', 'at': stamp()}
         self.save()
-        cli = self.args.codex
-        args = [cli, 'queue', '--thread', self.args.thread, '--message', text]
-        if cli.lower().endswith('.ps1'):
-            args = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', *args]
-        try:
-            with (self.home / 'queue.log').open('ab') as log:
-                def submit(argv):
-                    result = subprocess.run(argv, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                            timeout=30, creationflags=CREATION_FLAGS)
-                    log.write(result.stdout)
-                    return result
-
-                result = submit(args)
-                if result.returncode and DAEMON_QUEUE_ERROR in result.stdout:
-                    # This error is returned before delivery. Retry once against
-                    # the existing local daemon without starting another server.
-                    result = submit([*args, '--remote', 'unix://'])
-            attempts[key]['status'] = 'queued' if result.returncode == 0 else f'failed:{result.returncode}'
-        except (OSError, subprocess.TimeoutExpired):
-            attempts[key]['status'] = 'failed'
+        attempts[key]['status'] = deliver(self.args.codex, self.args.thread, text, ROOT, self.home / 'queue.log')
         self.save()
         return attempts[key]['status']
 
@@ -478,7 +458,7 @@ def main():
     parser.add_argument('--node', required=True)
     parser.add_argument('--firmware', required=True)
     parser.add_argument('--thread', default=os.environ.get('CODEX_THREAD_ID'))
-    parser.add_argument('--codex', default=shutil.which('codex.ps1') or shutil.which('codex') or 'codex')
+    parser.add_argument('--codex', default=default_cli())
     parser.add_argument('--hours', type=float, default=10)
     parser.add_argument('--pause-hours', type=float, default=3)
     parser.add_argument('--review-minutes', type=float, default=60)

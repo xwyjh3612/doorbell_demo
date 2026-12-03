@@ -18,6 +18,7 @@ spec = importlib.util.spec_from_file_location(
     'voice_stability_watch', Path(__file__).resolve().parents[1] / 'tools/voice-stability/watch.py')
 watch_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(watch_module)
+from codex_queue import DAEMON_QUEUE_ERROR
 
 
 class SerialMaintenanceTest(unittest.TestCase):
@@ -91,7 +92,7 @@ class QueueDeliveryTest(unittest.TestCase):
         self.addCleanup(self.watch.lock.close)
 
     def test_explicit_daemon_rejection_retries_once_without_duplicate(self):
-        failed = subprocess.CompletedProcess([], 1, watch_module.DAEMON_QUEUE_ERROR + b'\n')
+        failed = subprocess.CompletedProcess([], 1, DAEMON_QUEUE_ERROR + b'\n')
         queued = subprocess.CompletedProcess([], 0, b'Queued message\n')
         with patch.object(subprocess, 'run', side_effect=[failed, queued]) as run:
             self.assertEqual('queued', self.watch.enqueue('one', 'test'))
