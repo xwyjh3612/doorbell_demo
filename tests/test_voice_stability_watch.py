@@ -100,44 +100,65 @@ class QueueDeliveryTest(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
         self.assertEqual(run.call_args_list[0].args[0] + ['--remote', 'unix://'], run.call_args.args[0])
 
-    def test_reports_each_hour_with_no_new_issues(self):
+    def test_clean_hour_updates_dashboard_without_calling_codex(self):
         self.watch.online = True
         self.watch.active = 'App · 30 分钟长测'
         self.watch.state['since_review'] = [7, 0]
         self.watch.state['verified'] = 7200
-        queued = subprocess.CompletedProcess([], 0, b'Queued message\n')
-        with patch.object(subprocess, 'run', return_value=queued) as run:
+        with patch.object(subprocess, 'run') as run:
             self.watch.review(100)
-            self.watch.maintenance = True
-            self.watch.active = None
-            self.watch.review(3700)
-        self.assertEqual(run.call_count, 2)
-        first, second = (call.args[0][-1] for call in run.call_args_list)
-        self.assertIn('通过 7 项、失败 0 项', first)
-        self.assertIn('设备在线', first)
-        self.assertIn('累计 2.00/10 小时', first)
-        self.assertIn('App · 30 分钟长测', first)
-        self.assertIn('本周期无新增异常', first)
-        self.assertIn('维护暂停', second)
-        self.assertIn('通过 0 项、失败 0 项', second)
-        self.assertEqual(self.watch.state['checks'][-1]['mode'], 'maintenance')
-        self.assertEqual(self.watch.next_review, 7300)
+            self.watch.publish()
+        run.assert_not_called()
+        check = watch_module.read_json(self.watch.dashboard)['checks'][0]
+        self.assertEqual((check['passed'], check['failed'], check['new_issues']), (7, 0, 0))
+        self.assertEqual(self.watch.next_review, 3700)
 
-    def test_timeout_is_not_retried_but_next_hour_still_reports(self):
+    def test_timeout_is_not_retried_but_a_new_issue_is_reported(self):
         self.watch.issue('test', 'first failure')
         self.watch.issue('test', 'second failure', Path('sample/report.json'))
         queued = subprocess.CompletedProcess([], 0, b'Queued message\n')
         with patch.object(subprocess, 'run', side_effect=[subprocess.TimeoutExpired('codex', 30), queued]) as run:
             self.watch.review(100)
             self.watch.review(3700)
+            self.watch.issue('test', 'third failure')
+            self.watch.review(7300)
         self.assertEqual(run.call_count, 2)
         first, second = (call.args[0][-1] for call in run.call_args_list)
         self.assertIn('first failure', first)
         self.assertIn('second failure', first)
         self.assertIn(str(Path('sample/report.json')), first)
         self.assertNotIn('first failure', second)
-        self.assertEqual(['failed', 'failed', 'failed', 'queued'],
+        self.assertIn('third failure', second)
+        self.assertEqual(['failed', 'failed', 'failed', 'bundled', 'queued'],
                          [i['status'] for i in self.watch.state['queue'].values()])
+
+
+class PlannedRestartTest(unittest.TestCase):
+    def test_keeps_clean_streak_only_with_matching_versions(self):
+        for current_web, expected in [('old-web', 7200), ('new-web', 0)]:
+            with self.subTest(web=current_web), tempfile.TemporaryDirectory() as directory:
+                args = SimpleNamespace(state_dir=Path(directory), adopt=None, firmware='a' * 64,
+                                       review_minutes=60, hours=10, android_serial=None,
+                                       thread=None, long_minutes=30)
+                original = watch_module.Watch(args)
+                try:
+                    original.online = True
+                    original.web_version = 'old-web'
+                    original.state.update(verified=7200, last_batch={'good': True})
+                    original.save()
+                    original.publish()
+                finally:
+                    original.lock.close()
+
+                args.resume_between_batches = True
+                def update_versions(watch):
+                    watch.web_version = current_web
+                with patch.object(watch_module.Watch, 'update_versions', update_versions):
+                    replacement = watch_module.Watch(args)
+                try:
+                    self.assertEqual(replacement.state['verified'], expected)
+                finally:
+                    replacement.lock.close()
 
 
 if __name__ == '__main__':

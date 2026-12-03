@@ -145,9 +145,29 @@ class Watch:
         self.maintenance = False
         self.serial_paused = False
         self.outage = False
-        if self.state.get('updated'):
+        self.restart_cursor = None
+        if getattr(args, 'resume_between_batches', False):
+            self.resume_between_batches()
+        if self.state.get('updated') and self.restart_cursor is None:
             self.reset()
         self.publish()
+
+    def resume_between_batches(self):
+        view = read_json(self.dashboard) or {}
+        if (self.previous or self.adopt or not view.get('online') or view.get('active')
+                or view.get('mode') != 'soak' or self.state['mode'] != 'soak'
+                or not (self.state.get('last_batch') or {}).get('good')
+                or any((self.home / name).exists() for name in ('stop', 'maintenance'))):
+            return
+        try:
+            cursor = epoch(view['updated']) - POLL
+            if not 0 <= time.time() - cursor < 30:
+                return
+            self.update_versions()
+            if (self.firmware, self.web_version) == (view['firmware'], view['web']):
+                self.restart_cursor = cursor
+        except (OSError, ValueError, KeyError):
+            pass
 
     def reset(self):
         self.invalid = True
@@ -192,10 +212,10 @@ class Watch:
                                         failed=failed, online=self.online, active=self.active,
                                         new_issues=len(fresh), verified=self.state['verified']))
         del self.state['checks'][:-720]
-        if not self.args.thread:
+        if not self.args.thread or not fresh:
             return
 
-        text = (f'语音对讲每小时汇报：本周期通过 {passed} 项、失败 {failed} 项；'
+        text = (f'语音对讲检查发现新异常：本周期通过 {passed} 项、失败 {failed} 项；'
                 f'设备{"在线" if self.online else "离线"}；{MODE_LABELS[mode]}，'
                 f'连续通过批次累计 {self.state["verified"] / 3600:.2f}/{self.args.hours:g} 小时。')
         if self.active:
@@ -204,20 +224,17 @@ class Watch:
             local = datetime.fromtimestamp(self.state['resume_at']).strftime('%m-%d %H:%M')
             text += f'计划复测：{local}（本机时间）。'
         selected = fresh[:8]
-        if selected:
-            text += '新异常：' + '；'.join(
-                f"{i['scenario']}：{i['reason']}（{i['report'] or '见本机状态页'}）" for i in selected) + '。'
-            text += ('请先看证据并复现；有修复就验证、提交 Git，涉及固件才在设备空闲并暂停拨测后刷机。'
-                     '继续按原定多日测试。')
-        else:
-            text += '本周期无新增异常。'
+        text += '新异常：' + '；'.join(
+            f"{i['scenario']}：{i['reason']}（{i['report'] or '见本机状态页'}）" for i in selected) + '。'
+        text += ('请先看证据并复现；有修复就验证、提交 Git，涉及固件才在设备空闲并暂停拨测后刷机。'
+                 '继续按原定多日测试。')
         text += f' 状态页 {STATUS_PAGE} 。'
 
         key = f'review-{int(now)}'
         for i in selected:
             self.state['queue'][i['key']] = {'status': 'bundled', 'at': stamp(now), 'with': key}
         status = self.enqueue(key, text)
-        if selected and status != 'queued':
+        if status != 'queued':
             for i in selected:
                 self.state['queue'][i['key']]['status'] = status
             self.save()
@@ -374,17 +391,19 @@ class Watch:
             queue_enabled=bool(self.args.thread), queue=list(self.state['queue'].values())[-10:][::-1]))
 
     def run(self):
-        last = self.last_console = self.serial_cursor = time.time()
+        last = time.time()
+        self.serial_cursor = self.last_console = self.restart_cursor or last
         self.seen = 0
         if self.adopt and self.state.get('report') == str(self.adopt):
             last_case = self.state.get('last_case') or {}
             rounds = (read_json(self.adopt) or {}).get('rounds', [])
             self.seen = next((i + 1 for i, row in enumerate(rounds) if row.get('start') == last_case.get('start')
                               and row.get('name') == last_case.get('name')), 0)
-        try:
-            self.update_versions()
-        except (OSError, ValueError):
-            pass
+        if self.restart_cursor is None:
+            try:
+                self.update_versions()
+            except (OSError, ValueError):
+                pass
         while not (self.home / 'stop').exists() or self.proc or self.adopt or self.previous:
             now = time.time()
             if now - last > MAX_GAP or now < last:
@@ -465,6 +484,8 @@ def main():
     parser.add_argument('--long-minutes', type=float, default=30)
     parser.add_argument('--adopt', type=Path)
     parser.add_argument('--adopt-deadline', type=epoch, default=float('inf'))
+    parser.add_argument('--resume-between-batches', action='store_true',
+                        help='Keep the streak on a planned restart after a clean batch, if versions still match')
     parser.add_argument('--android-serial', help='Dedicated ADB emulator serial, e.g. emulator-5560')
     parser.add_argument('--android-avd', default='VoiceStability_API35')
     parser.add_argument('--adb', default='F:/android/sdk/platform-tools/adb.exe')
