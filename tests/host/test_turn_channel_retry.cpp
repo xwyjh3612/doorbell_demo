@@ -1,5 +1,25 @@
 #include <cassert>
 #include "turn_channel_retry.h"
+#include "turn_channel_route.h"
+
+static void test_send_indication()
+{
+    const uint8_t bind[] = {0,9,0,20,0x21,0x12,0xa4,0x42,1,0,0,0,0,0,0,0,0,0,0,0,
+        0,0x0c,0,4,0x40,2,0,0, 0,0x12,0,8,0,1,0xef,0xbd,0xea,0x12,0xd5,0x42};
+    auto route = TurnChannelRoute::from_bind(bind, sizeof(bind));
+    assert(route.number == 0x4002);
+    assert(TurnChannelRoute::from_bind(bind, sizeof(bind)-1).number == 0);
+    const uint8_t audio[] = {0x40,2,0,3,0x80,2,3};
+    const uint8_t unexpected_channel[] = {0x40,3,0,3,0x80,2,3};
+    const uint8_t nonce[12] = {2,3,4};
+    std::array<uint8_t, TurnChannelRoute::max_wire> wire;
+    const uint8_t expected[] = {0,0x16,0,20,0x21,0x12,0xa4,0x42,2,3,4,0,0,0,0,0,0,0,0,0,
+        0,0x12,0,8,0,1,0xef,0xbd,0xea,0x12,0xd5,0x42, 0,0x13,0,3,0x80,2,3,0};
+    assert(route.encode_indication(audio, sizeof(audio), nonce, wire) == sizeof(expected));
+    assert(memcmp(wire.data(), expected, sizeof(expected)) == 0);
+    assert(route.encode_indication(audio, sizeof(audio)-1, nonce, wire) == 0);
+    assert(route.encode_indication(unexpected_channel, sizeof(unexpected_channel), nonce, wire) == 0);
+}
 
 int main()
 {
@@ -35,12 +55,15 @@ int main()
     assert(!retry.retry_due(refresh + 1499));
     assert(retry.retry_due(refresh + 1500));
     assert(!retry.retry_due(refresh + 2999));
-    retry.sent(refresh);
     assert(!retry.retry_due(refresh + 3000));
+    assert(retry.timed_out(refresh + 3000));
+    assert(!retry.timed_out(refresh + 3001));
 
     // An error response leaves nonce/authentication handling with the agent.
     retry.sent(UINT32_MAX - 249);
     assert(retry.retry_due(250));
     retry.response();
     assert(!retry.retry_due(1250));
+    assert(!retry.timed_out(5000));
+    test_send_indication();
 }

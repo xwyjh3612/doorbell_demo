@@ -1,7 +1,9 @@
 #include "ml307_udp_socket.h"
 #include "ice_udp_inbox.h"
 #include "turn_channel_retry.h"
+#include "turn_channel_route.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -46,6 +48,9 @@ struct TurnChannel {
     std::array<uint8_t, 512> request{};
     int size = 0;
     TurnChannelRetry retry;
+    TurnChannelRoute route;
+    bool confirmed = false;
+    bool use_indication = false;
 };
 
 // The intercom allows one active peer. Associate the window and each saved
@@ -74,18 +79,50 @@ extern "C" int __real_udp_socket_recvfrom_nowait(udp_socket_t *, esp_peer_addr_t
 extern "C" void __real_udp_socket_close(udp_socket_t *);
 extern "C" int __real_udp_socket_sendto(udp_socket_t *, esp_peer_addr_t *, const uint8_t *, int);
 
+namespace {
+void use_send_indications() {
+    if (!channel.confirmed || !channel.route.number || channel.use_indication) return;
+    channel.use_indication = true;
+    ESP_LOGW(tag, "TURN renewal failed; sending media through the existing relay permission");
+}
+
+[[gnu::noinline]] int send_channel_indication(udp_socket_t *sock, esp_peer_addr_t *addr,
+                                            const uint8_t *buf, int size, const TurnChannelRoute &route) {
+    std::array<uint8_t, TurnChannelRoute::max_wire> wire;
+    uint8_t transaction[12];
+    esp_fill_random(transaction, sizeof(transaction));
+    const int length = route.encode_indication(buf, size, transaction, wire);
+    if (!length) return __real_udp_socket_sendto(sock, addr, buf, size);
+    const int sent = __real_udp_socket_sendto(sock, addr, wire.data(), length);
+    return sent == length ? size : sent < 0 ? sent : -1;
+}
+} // namespace
+
 extern "C" int __wrap_udp_socket_sendto(udp_socket_t *sock, esp_peer_addr_t *addr,
                                       const uint8_t *buf, int size)
 {
+    if (addr && buf && size >= 4 && (buf[0] & 0xc0) == 0x40) {
+        TurnChannelRoute route;
+        {
+            std::lock_guard<std::mutex> lock(guard);
+            if (channel.use_indication && channel.socket == sock && same_endpoint(channel.relay, *addr) &&
+                channel.route.number == TurnChannelRoute::read(buf)) route = channel.route;
+        }
+        if (route.number) return send_channel_indication(sock, addr, buf, size, route);
+    }
     if (!addr || !buf || size < 20 || buf[0] != 0 || (buf[1] != 8 && buf[1] != 9)) {
         return __real_udp_socket_sendto(sock, addr, buf, size);
     }
     const auto type = IceUdpInbox::stun_type({reinterpret_cast<const char *>(buf), size_t(size)});
     if (type == 0x0009 && size_t(size) <= channel.request.size()) {
         std::lock_guard<std::mutex> lock(guard);
-        if (channel.socket != sock || !same_endpoint(channel.relay, *addr)) channel = {};
+        const auto route = TurnChannelRoute::from_bind(buf, size);
+        if (channel.socket != sock || !same_endpoint(channel.relay, *addr) || !channel.route.same_peer(route)) {
+            channel = {};
+        }
         channel.socket = sock;
         channel.relay = *addr;
+        channel.route = route;
         channel.size = size;
         channel.retry.sent(now_ms());
         memcpy(channel.request.data(), buf, size);
@@ -143,9 +180,16 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
     bool waiting = false;
     {
         std::lock_guard<std::mutex> lock(guard);
-        if (channel.socket == sock && channel.size && channel.retry.retry_due(now_ms())) {
-            const int sent = __real_udp_socket_sendto(sock, &channel.relay, channel.request.data(), channel.size);
-            ESP_LOGI(tag, "TURN ChannelBind retry: %s", sent == channel.size ? "sent" : "send failed");
+        if (channel.socket == sock && channel.size) {
+            const auto now = now_ms();
+            if (channel.retry.retry_due(now)) {
+                const int sent = __real_udp_socket_sendto(sock, &channel.relay, channel.request.data(), channel.size);
+                ESP_LOGI(tag, "TURN ChannelBind retry: %s", sent == channel.size ? "sent" : "send failed");
+            } else if (channel.retry.timed_out(now)) {
+                ESP_LOGW(tag, "TURN ChannelBind %s: no response", channel.confirmed ? "renewal" : "setup");
+                use_send_indications();
+                // Keep the transaction so a late acknowledgement can restore ChannelData.
+            }
         }
         if (owner == sock && count) {
             waiting = !peer_replied && now_ms() - start_ms < grace_ms;
@@ -214,6 +258,15 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
             memcmp(buf + 8, channel.request.data() + 8, 12) == 0) {
             channel.retry.response();
             channel.size = 0;
+            if (type == 0x0109) {
+                if (channel.use_indication) ESP_LOGI(tag, "TURN channel renewed; resuming ChannelData");
+                channel.confirmed = true;
+                channel.use_indication = false;
+            } else {
+                ESP_LOGW(tag, "TURN ChannelBind %s rejected: %u", channel.confirmed ? "renewal" : "setup",
+                         TurnChannelRoute::error_code(bytes));
+                use_send_indications();
+            }
         }
     }
     const bool peer_reply = IceUdpInbox::peer_stun_type(bytes) == 0x0101;
