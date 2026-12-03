@@ -67,6 +67,17 @@ async function openPage(c){
  Object.assign(c,{context,page,history,errors,captureOffer:false,releaseOffer:null,injectBundle:false,injectedBundle:false});
  await page.addInitScript(()=>{
   window.__voiceLifecycle=[];
+  window.__voiceIceErrors=[];
+  window.RTCPeerConnection=new Proxy(window.RTCPeerConnection,{
+   construct(target,args,newTarget){
+    const peer=Reflect.construct(target,args,newTarget);
+    peer.addEventListener('icecandidateerror',event=>{
+     window.__voiceIceErrors.push({at:Date.now(),code:event.errorCode,text:event.errorText?.slice(0,160)});
+     if(window.__voiceIceErrors.length>32)window.__voiceIceErrors.shift();
+    });
+    return peer;
+   }
+  });
   for(const type of ['visibilitychange','freeze','resume','pagehide','pageshow']){
    window.addEventListener(type,()=>window.__voiceLifecycle.push({type,at:Date.now(),visibility:document.visibilityState}),true);
   }
@@ -280,6 +291,8 @@ async function run(name,fn){
  result.durationMs=Date.now()-t;
  const lines=await since(a);
  result.rang=lines.some(l=>offerCached.test(l)); result.deviceAccepted=lines.some(l=>deviceAnswer.test(l));
+ if(!result.pass)result.iceErrors=await Promise.all(clients.map(async c=>({endpoint:c.name,
+  events:(await evalPage(c,()=>window.__voiceIceErrors).catch(()=>[])).filter(event=>event.at>=t)})));
  result.deviceMediaConnections=lines.filter(l=>dtlsOk.test(l)).length;
  result.heldTurnConfirmations=lines.filter(l=>/等待对端 ICE 应答|TURN confirmation arrived before peer ICE reply/.test(l)).length;
  result.unwrappedDtls=lines.filter(l=>/交付完整 DTLS 记录|Delivered complete DTLS record/.test(l)).map(l=>l.match(/\d+ -> \d+ bytes/)?.[0]);
