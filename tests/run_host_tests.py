@@ -94,6 +94,17 @@ turn_command += ["-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(root / "
 subprocess.run(turn_command, check=True, cwd=root)
 subprocess.run([str(turn_binary)], check=True, cwd=root, timeout=30)
 
+wifi_ice = (root / 'main/voice_wifi_ice.cpp').read_text(encoding='utf-8')
+wifi_ice = re.sub(r'^#include "(?:esp_(?:log|random|timer)\.h|freertos/[^"\n]+|lwip/sockets\.h)"\n',
+                  '', wifi_ice, flags=re.MULTILINE)
+(output / 'wifi_ice_under_test.inc').write_text(wifi_ice, encoding='utf-8')
+wifi_lease_binary = output / ('test_wifi_turn_lease.exe' if sys.platform == 'win32' else 'test_wifi_turn_lease')
+wifi_lease_command = ota_command[:2] if Path(compiler).stem == 'zig' else ota_command[:1]
+wifi_lease_command += ['-std=c++17', '-I', str(root / 'main'), '-I', str(output),
+                       str(root / 'tests/host/test_wifi_turn_lease.cpp'), '-o', str(wifi_lease_binary)]
+subprocess.run(wifi_lease_command, check=True, cwd=root)
+subprocess.run([str(wifi_lease_binary)], check=True, cwd=root, timeout=30)
+
 server_switch_binary = output / ("test_server_switch_policy.exe" if sys.platform == "win32" else "test_server_switch_policy")
 server_switch_command = ota_command[:2] if Path(compiler).stem == "zig" else ota_command[:1]
 server_switch_command += ["-std=c++17", "-I", str(root / "main"),

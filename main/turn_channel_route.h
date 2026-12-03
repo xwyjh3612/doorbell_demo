@@ -35,6 +35,11 @@ struct TurnChannelRoute {
         return number && number == other.number && peer == other.peer;
     }
 
+    static bool nearing_expiry(uint32_t now, uint32_t confirmed_at) {
+        // ChannelBind lasts 600 s. Leave 30 s for clock and delivery jitter.
+        return now - confirmed_at >= 570000;
+    }
+
     static constexpr size_t max_wire = 1432;
     size_t encode_indication(const uint8_t *packet, size_t size, const uint8_t *transaction,
                              std::array<uint8_t, max_wire> &out) const {

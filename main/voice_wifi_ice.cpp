@@ -42,14 +42,20 @@ struct TurnPermission {
     uint32_t sent_at = 0;
 };
 
-struct TurnChannel {
+struct TurnChannelRequest {
     udp_socket_t *socket = nullptr;
     esp_peer_addr_t relay{};
     std::array<uint8_t, 512> request{};
     int size = 0;
     TurnChannelRetry retry;
     TurnChannelRoute route;
-    bool confirmed = false;
+};
+
+struct ConfirmedTurnChannel {
+    udp_socket_t *socket = nullptr;
+    esp_peer_addr_t relay{};
+    TurnChannelRoute route;
+    uint32_t at = 0;
     bool use_indication = false;
 };
 
@@ -63,7 +69,8 @@ std::array<Confirmation, 4> pending;
 size_t first, count;
 DeferredHello hello;
 TurnPermission permission;
-TurnChannel channel;
+TurnChannelRequest channel;
+ConfirmedTurnChannel confirmed;
 unsigned oversized_dropped;
 
 uint32_t now_ms() { return esp_timer_get_time() / 1000; }
@@ -80,10 +87,15 @@ extern "C" void __real_udp_socket_close(udp_socket_t *);
 extern "C" int __real_udp_socket_sendto(udp_socket_t *, esp_peer_addr_t *, const uint8_t *, int);
 
 namespace {
-void use_send_indications() {
-    if (!channel.confirmed || !channel.route.number || channel.use_indication) return;
-    channel.use_indication = true;
-    ESP_LOGW(tag, "TURN renewal failed; sending media through the existing relay permission");
+bool renewing_confirmed_channel() {
+    return confirmed.socket == channel.socket && same_endpoint(confirmed.relay, channel.relay) &&
+        confirmed.route.same_peer(channel.route);
+}
+
+void use_send_indications(const char *reason) {
+    if (confirmed.use_indication) return;
+    confirmed.use_indication = true;
+    ESP_LOGW(tag, "TURN using Send Indication: %s", reason);
 }
 
 [[gnu::noinline]] int send_channel_indication(udp_socket_t *sock, esp_peer_addr_t *addr,
@@ -105,8 +117,13 @@ extern "C" int __wrap_udp_socket_sendto(udp_socket_t *sock, esp_peer_addr_t *add
         TurnChannelRoute route;
         {
             std::lock_guard<std::mutex> lock(guard);
-            if (channel.use_indication && channel.socket == sock && same_endpoint(channel.relay, *addr) &&
-                channel.route.number == TurnChannelRoute::read(buf)) route = channel.route;
+            if (confirmed.socket == sock && same_endpoint(confirmed.relay, *addr) &&
+                confirmed.route.number == TurnChannelRoute::read(buf)) {
+                if (!confirmed.use_indication && TurnChannelRoute::nearing_expiry(now_ms(), confirmed.at)) {
+                    use_send_indications("last ChannelBind confirmation is 570 s old");
+                }
+                if (confirmed.use_indication) route = confirmed.route;
+            }
         }
         if (route.number) return send_channel_indication(sock, addr, buf, size, route);
     }
@@ -116,16 +133,20 @@ extern "C" int __wrap_udp_socket_sendto(udp_socket_t *sock, esp_peer_addr_t *add
     const auto type = IceUdpInbox::stun_type({reinterpret_cast<const char *>(buf), size_t(size)});
     if (type == 0x0009 && size_t(size) <= channel.request.size()) {
         std::lock_guard<std::mutex> lock(guard);
-        const auto route = TurnChannelRoute::from_bind(buf, size);
-        if (channel.socket != sock || !same_endpoint(channel.relay, *addr) || !channel.route.same_peer(route)) {
-            channel = {};
-        }
         channel.socket = sock;
         channel.relay = *addr;
-        channel.route = route;
+        channel.route = TurnChannelRoute::from_bind(buf, size);
         channel.size = size;
-        channel.retry.sent(now_ms());
+        const auto now = now_ms();
+        channel.retry.sent(now);
         memcpy(channel.request.data(), buf, size);
+        if (!channel.route.number) ESP_LOGW(tag, "TURN ChannelBind peer is not a supported IPv4 route");
+        else if (renewing_confirmed_channel() && now - confirmed.at > 60000) {
+            ESP_LOGI(tag, "TURN ChannelBind renewal tracked (last confirmed %lu s ago)",
+                     (unsigned long)((now - confirmed.at) / 1000));
+        }
+    } else if (buf[1] == 9) {
+        ESP_LOGW(tag, "TURN ChannelBind request not tracked (valid STUN=%d, bytes=%d)", type == 0x0009, size);
     }
     const int sent = __real_udp_socket_sendto(sock, addr, buf, size);
     if (type != 0x0008 || sent != size || size_t(size) > permission.request.size()) return sent;
@@ -186,8 +207,9 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
                 const int sent = __real_udp_socket_sendto(sock, &channel.relay, channel.request.data(), channel.size);
                 ESP_LOGI(tag, "TURN ChannelBind retry: %s", sent == channel.size ? "sent" : "send failed");
             } else if (channel.retry.timed_out(now)) {
-                ESP_LOGW(tag, "TURN ChannelBind %s: no response", channel.confirmed ? "renewal" : "setup");
-                use_send_indications();
+                const bool renewal = renewing_confirmed_channel();
+                ESP_LOGW(tag, "TURN ChannelBind %s: no response", renewal ? "renewal" : "setup");
+                if (renewal) use_send_indications("ChannelBind renewal timed out");
                 // Keep the transaction so a late acknowledgement can restore ChannelData.
             }
         }
@@ -259,13 +281,16 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
             channel.retry.response();
             channel.size = 0;
             if (type == 0x0109) {
-                if (channel.use_indication) ESP_LOGI(tag, "TURN channel renewed; resuming ChannelData");
-                channel.confirmed = true;
-                channel.use_indication = false;
+                const bool renewal = renewing_confirmed_channel();
+                if (renewal && confirmed.use_indication) ESP_LOGI(tag, "TURN channel renewed; resuming ChannelData");
+                else if (!renewal && channel.route.number) ESP_LOGI(tag, "TURN IPv4 channel confirmed for lease tracking");
+                confirmed = channel.route.number
+                    ? ConfirmedTurnChannel{sock, from, channel.route, now_ms(), false} : ConfirmedTurnChannel{};
             } else {
-                ESP_LOGW(tag, "TURN ChannelBind %s rejected: %u", channel.confirmed ? "renewal" : "setup",
+                const bool renewal = renewing_confirmed_channel();
+                ESP_LOGW(tag, "TURN ChannelBind %s rejected: %u", renewal ? "renewal" : "setup",
                          TurnChannelRoute::error_code(bytes));
-                use_send_indications();
+                if (renewal) use_send_indications("ChannelBind renewal rejected");
             }
         }
     }
@@ -314,6 +339,7 @@ extern "C" void __wrap_udp_socket_close(udp_socket_t *sock)
         if (hello.socket == sock) hello.size = 0;
         if (permission.socket == sock) permission = {};
         if (channel.socket == sock) channel = {};
+        if (confirmed.socket == sock) confirmed = {};
     }
     __real_udp_socket_close(sock);
 }
