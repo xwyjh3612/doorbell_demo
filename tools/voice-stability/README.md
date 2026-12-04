@@ -19,6 +19,8 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 仅更新监督脚本时，可以在上一批正常结束后用 `--resume-between-batches` 重启监督程序。仅当近期快照显示设备在线、上一批通过且固件和网页版本一致时，才保留累计通过时间。
 
+设备已经通过 10 小时目标并进入空闲观察后，若计划重启电脑，可用 `--resume-observation` 保留原复测时间和已通过的结果。重启期间没有采样，不计入监测时间；若已过复测时间，设备在线后立即复测。
+
 自动刷机交接通过 `monitor-handoff.py --shell <PowerShell 可执行文件> --script <已验证的交接脚本> --manifest <固件清单>` 启动。交接脚本仍负责等待当前批次结束、确认设备空闲、刷机和恢复轮测。监测程序核对刷机校验记录与线上固件版本，并把结果记在 `build/voice-stability/maintenance-result.json`。失败会立即向同一 Codex 会话发送一条带日志路径的复查通知，成功只记结果，照常进行后台检查。
 
 Edge 在用例之间检查每个拨测页是否仍有响应。失去响应时只重建该端的浏览器会话，异常写入报告；已经失败的用例不会重跑或改成通过。媒体停流和音频延迟仍按原有规则检查。

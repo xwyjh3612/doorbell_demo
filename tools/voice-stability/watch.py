@@ -158,22 +158,27 @@ class Watch:
         self.serial_paused = False
         self.outage = False
         self.restart_cursor = None
-        if getattr(args, 'resume_between_batches', False):
-            self.resume_between_batches()
+        resume_observation = getattr(args, 'resume_observation', False)
+        if resume_observation or getattr(args, 'resume_between_batches', False):
+            self.resume_between_batches(observation=resume_observation)
         if self.state.get('updated') and self.restart_cursor is None:
             self.reset()
         self.publish()
 
-    def resume_between_batches(self):
+    def resume_between_batches(self, *, observation=False):
         view = read_json(self.dashboard) or {}
+        mode = 'idle' if observation else 'soak'
         if (self.previous or self.adopt or not view.get('online') or view.get('active')
-                or view.get('mode') != 'soak' or self.state['mode'] != 'soak'
+                or view.get('mode') != mode or self.state['mode'] != mode
                 or not (self.state.get('last_batch') or {}).get('good')
                 or any((self.home / name).exists() for name in ('stop', 'maintenance'))):
             return
+        if observation and (not self.state['resume_at'] or self.state['verified'] < self.args.hours * 3600):
+            return
         try:
             cursor = epoch(view['updated']) - POLL
-            if not 0 <= time.time() - cursor < 30:
+            age = time.time() - cursor
+            if age < 0 or (not observation and age >= 30):
                 return
             self.update_versions()
             if (self.firmware, self.web_version) == (view['firmware'], view['web']):
@@ -408,7 +413,8 @@ class Watch:
 
     def run(self):
         last = time.time()
-        self.serial_cursor = self.last_console = self.restart_cursor or last
+        self.serial_cursor = self.restart_cursor or last
+        self.last_console = max(self.serial_cursor, last - POLL)
         self.seen = 0
         if self.adopt and self.state.get('report') == str(self.adopt):
             last_case = self.state.get('last_case') or {}
@@ -505,6 +511,8 @@ def main():
     parser.add_argument('--adopt-deadline', type=epoch, default=float('inf'))
     parser.add_argument('--resume-between-batches', action='store_true',
                         help='Keep the streak on a planned restart after a clean batch, if versions still match')
+    parser.add_argument('--resume-observation', action='store_true',
+                        help='After a planned PC restart, resume an idle schedule whose test target was already met')
     parser.add_argument('--android-serial', help='Dedicated ADB emulator serial, e.g. emulator-5560')
     parser.add_argument('--android-avd', default='VoiceStability_API35')
     parser.add_argument('--adb', default='F:/android/sdk/platform-tools/adb.exe')

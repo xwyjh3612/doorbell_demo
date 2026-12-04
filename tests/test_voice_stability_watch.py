@@ -156,6 +156,27 @@ class QueueDeliveryTest(unittest.TestCase):
 
 
 class PlannedRestartTest(unittest.TestCase):
+    def test_idle_reboot_keeps_completed_target_and_retest_time(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = SimpleNamespace(state_dir=Path(directory), adopt=None, firmware='a' * 64,
+                                   review_minutes=25, hours=10, android_serial=None,
+                                   thread=None, long_minutes=30, resume_observation=True)
+            state = dict(mode='idle', verified=36318, last_good=800, resume_at=11600,
+                         last_batch={'good': True}, checks=[], issues=[], queue={}, batch=74,
+                         counts=[953, 39], started=watch_module.stamp(1), updated=watch_module.stamp(1000))
+            view = dict(mode='idle', online=True, active=None, updated=state['updated'],
+                        firmware=args.firmware, web='web')
+            watch_module.write_json(args.state_dir / 'state.json', state)
+            watch_module.write_json(args.state_dir / 'dashboard.json', view)
+            with patch.object(watch_module.time, 'time', return_value=1400), patch.object(
+                    watch_module.Watch, 'update_versions', lambda watch: setattr(watch, 'web_version', 'web')):
+                replacement = watch_module.Watch(args)
+                try:
+                    self.assertEqual((replacement.mode(), replacement.state['verified'], replacement.state['resume_at']),
+                                     ('idle', 36318, 11600))
+                finally:
+                    replacement.lock.close()
+
     def test_keeps_clean_streak_only_with_matching_versions(self):
         for current_web, expected in [('old-web', 7200), ('new-web', 0)]:
             with self.subTest(web=current_web), tempfile.TemporaryDirectory() as directory:
