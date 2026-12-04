@@ -13,6 +13,8 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 给启动命令加 `--android-serial emulator-5560` 可启用 App 轮测。模拟器默认名为 `VoiceStability_API35`，可用 `--android-avd` 指定。先安装要测的 APK、配置测试设备和唯一客户端 ID，再在模拟器授予麦克风、通知和全屏来电权限。拨测复用 `tests/android/real-esp32-call-e2e.mjs`，结束后退出测试 App，避免接到下一批 Edge 的来电。
 
+如果机器上的其他工具也在使用 ADB，可以给专用模拟器单独启动本机 ADB 服务。例如在 `15037` 端口启动服务并连接 `127.0.0.1:5561`，然后在 `build/voice-stability/android-adb.json` 写入 `{"serial":"emulator-5560","port":15037}`。下一批 App 测试会读取这份配置，并校验实际连接的模拟器名称。
+
 需要每 25 分钟汇报一次时，在启动命令加 `--review-minutes 25 --report-every-review`。关闭 `--report-every-review` 后，正常检查只更新状态页。
 
 通知入队失败可在 `build/voice-stability/queue.log` 查看原因。如果 Codex CLI 因本地 daemon 已运行而拒绝嵌入式连接，监督程序会用 `--remote unix://` 重试一次。超时或其他结果不明的失败不会自动重发，以免产生重复会话消息。

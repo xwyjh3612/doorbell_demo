@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { writeState } from './state-file.mjs';
 import { readAppUi } from './app-ui.mjs';
@@ -24,6 +24,26 @@ const browserModule = process.env.VOICE_TEST_PLAYWRIGHT;
 const checkWake = args.includes('--background-and-screen-off');
 const reportPath = process.env.VOICE_TEST_REPORT;
 const stopFile = process.env.VOICE_TEST_STOP_FILE;
+const serial = process.env.VOICE_TEST_SERIAL || 'emulator-5556';
+let adbArgs = ['-s', serial];
+let privateAdb = false;
+if (reportPath && process.env.VOICE_TEST_AVD) {
+  // The suite can connect to its own emulator without sharing a system ADB server.
+  const configPath = resolve(dirname(reportPath), '..', 'android-adb.json');
+  const config = await fs.readFile(configPath, 'utf8').then(JSON.parse).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (config) {
+    const consolePort = Number(serial.match(/^emulator-(\d+)$/)?.[1]);
+    if (serial !== config.serial || !Number.isInteger(consolePort) || consolePort < 5554 || consolePort > 5584 ||
+        consolePort % 2 || !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535 || config.port === 5037) {
+      throw Error('Invalid private ADB configuration for the test emulator');
+    }
+    adbArgs = ['-P', String(config.port), '-s', `127.0.0.1:${consolePort + 1}`];
+    privateAdb = true;
+  }
+}
 await fs.mkdir(output, { recursive: true });
 const results = [], startedAt = new Date().toISOString();
 const report = {client: 'android', phase: 'running', started: startedAt, rounds: []};
@@ -39,7 +59,7 @@ const finish = async () => {
 let ownsDevice = false;
 let ownsApp = false;
 const adb = (...values) => new Promise((resolve, reject) => execFile(
-  process.env.VOICE_TEST_ADB || 'adb', ['-s', process.env.VOICE_TEST_SERIAL || 'emulator-5556', ...values],
+  process.env.VOICE_TEST_ADB || 'adb', [...adbArgs, ...values],
   { encoding: 'utf8', timeout: 15000 }, (error, out) => error ? reject(error) : resolve(out)));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ui = () => readAppUi(adb, pause, checkStop);
@@ -128,7 +148,8 @@ const connected = async (name, after, seconds) => {
 
 try {
   if (process.env.VOICE_TEST_AVD) {
-    const avd = (await adb('emu', 'avd', 'name')).split(/\r?\n/)[0].trim();
+    const info = privateAdb ? await adb('shell', 'getprop', 'ro.boot.qemu.avd_name') : await adb('emu', 'avd', 'name');
+    const avd = info.split(/\r?\n/)[0].trim();
     if (avd !== process.env.VOICE_TEST_AVD) throw Error('App 测试模拟器未连接或名称不符');
     ownsApp = true;
   }
