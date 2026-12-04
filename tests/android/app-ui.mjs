@@ -1,6 +1,12 @@
 const snapshot = '/sdcard/voice-real-test.xml';
 const transient = /protocol fault|connection reset|device offline/i;
 
+export async function appUiTimeout(adb, expected) {
+  const windows = await adb('shell', 'dumpsys', 'window', 'windows').catch(() => '');
+  const foreground = windows.match(/\bmCurrentFocus=Window\{[^\r\n}]*\bu\d+ ([\w.]+)\//)?.[1];
+  return Error(`App state not reached: ${expected}${foreground ? `（前台：${foreground}）` : ''}`);
+}
+
 export async function readAppUi(adb, pause, checkStop = () => {}) {
   // A UI snapshot can be repeated safely. Keep taps and other actions out of this retry.
   for (let attempt = 1; ; attempt++) {

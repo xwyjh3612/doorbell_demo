@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { writeState } from './state-file.mjs';
-import { readAppUi } from './app-ui.mjs';
+import { appUiTimeout, readAppUi } from './app-ui.mjs';
 import { DeviceReceiveTrend } from '../../tools/voice-stability/rtp-trend.mjs';
 
 const args = process.argv.slice(2);
@@ -36,11 +36,13 @@ if (reportPath && process.env.VOICE_TEST_AVD) {
   });
   if (config) {
     const consolePort = Number(serial.match(/^emulator-(\d+)$/)?.[1]);
+    const transportPort = config.transportPort ?? consolePort + 1;
     if (serial !== config.serial || !Number.isInteger(consolePort) || consolePort < 5554 || consolePort > 5584 ||
-        consolePort % 2 || !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535 || config.port === 5037) {
+        consolePort % 2 || !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535 || config.port === 5037 ||
+        !Number.isInteger(transportPort) || transportPort < 1024 || transportPort > 65535 || transportPort === config.port) {
       throw Error('Invalid private ADB configuration for the test emulator');
     }
-    adbArgs = ['-P', String(config.port), '-s', `127.0.0.1:${consolePort + 1}`];
+    adbArgs = ['-P', String(config.port), '-s', `127.0.0.1:${transportPort}`];
     privateAdb = true;
   }
 }
@@ -70,7 +72,7 @@ const waitUi = async text => {
     if (typeof text === 'string' ? value.includes('text="' + text + '"') : text.test(value)) return value;
     await pause(300);
   }
-  throw Error('App state not reached: ' + text);
+  throw await appUiTimeout(adb, text);
 };
 const button = async (text, notification = false) => {
   const value = await ui();

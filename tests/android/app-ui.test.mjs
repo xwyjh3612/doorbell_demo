@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readAppUi } from './app-ui.mjs';
+import { appUiTimeout, readAppUi } from './app-ui.mjs';
 
 const reset = () => Error("Command failed: adb shell cat /sdcard/voice-real-test.xml\r\nadb.exe: protocol fault (couldn't read status): connection reset\r\n");
+
+test('a state timeout reports the window that took foreground', async () => {
+  const error = await appUiTimeout(async () =>
+    '  mCurrentFocus=Window{af2e5ba u0 com.remotecontrol.app.gesturecheck/com.remotecontrol.app.ui.ControllerActivity}', '待机');
+  assert.match(error.message, /待机（前台：com\.remotecontrol\.app\.gesturecheck）/);
+});
 
 test('regenerates the UI dump after a transient reset while reading it', async () => {
   const actions = [];
