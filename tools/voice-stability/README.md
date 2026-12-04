@@ -15,7 +15,7 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 如果机器上的其他工具也在使用 ADB，可以给专用模拟器单独启动本机 ADB 服务。例如在 `15037` 端口启动服务并连接 `127.0.0.1:5561`，然后在 `build/voice-stability/android-adb.json` 写入 `{"serial":"emulator-5560","port":15037}`。下一批 App 测试会读取这份配置，并校验实际连接的模拟器名称。
 
-需要每 25 分钟汇报一次时，在启动命令加 `--review-minutes 25 --report-every-review`。关闭 `--report-every-review` 后，正常检查只更新状态页。
+需要每 25 分钟汇报一次时，在启动命令加 `--review-minutes 25 --report-every-review`。开机观察期没有新测试结果或异常时，只更新状态页。复测开始后恢复定时汇报，复测结果和新异常仍会发送。关闭 `--report-every-review` 后，只通知新异常。
 
 通知入队失败可在 `build/voice-stability/queue.log` 查看原因。如果 Codex CLI 因本地 daemon 已运行而拒绝嵌入式连接，监督程序会用 `--remote unix://` 重试一次。超时或其他结果不明的失败不会自动重发，以免产生重复会话消息。
 

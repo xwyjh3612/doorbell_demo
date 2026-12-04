@@ -135,6 +135,23 @@ class QueueDeliveryTest(unittest.TestCase):
         self.assertIn('本周期无新增异常', run.call_args.args[0][-1])
         self.assertEqual(self.watch.next_review, 1600)
 
+    def test_idle_observation_reports_results_and_issues_but_not_empty_checks(self):
+        self.watch.args.report_every_review = True
+        self.watch.state.update(mode='idle', resume_at=10800, since_review=[9, 0])
+        queued = subprocess.CompletedProcess([], 0, b'Queued message\n')
+        with patch.object(subprocess, 'run', return_value=queued) as run:
+            self.watch.review(100)
+            self.watch.review(3700)
+            self.watch.publish()
+            check = watch_module.read_json(self.watch.dashboard)['checks'][0]
+            self.assertEqual((check['mode'], check['passed'], check['new_issues']), ('idle', 0, 0))
+            run.assert_called_once()
+            self.assertIn('本周期通过 9 项', run.call_args.args[0][-1])
+            self.watch.issue('测试环境', '串口断开')
+            self.watch.review(7300)
+            self.assertEqual(run.call_count, 2)
+            self.assertIn('串口断开', run.call_args.args[0][-1])
+
     def test_timeout_is_not_retried_but_a_new_issue_is_reported(self):
         self.watch.issue('test', 'first failure')
         self.watch.issue('test', 'second failure', Path('sample/report.json'))

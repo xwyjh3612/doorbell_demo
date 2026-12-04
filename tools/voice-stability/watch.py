@@ -229,7 +229,8 @@ class Watch:
                                         failed=failed, online=self.online, active=self.active,
                                         new_issues=len(fresh), verified=self.state['verified']))
         del self.state['checks'][:-720]
-        if not self.args.thread or (not fresh and not self.args.report_every_review):
+        periodic = self.args.report_every_review and (mode != 'idle' or passed or failed)
+        if not self.args.thread or (not fresh and not periodic):
             return
 
         title = '检查发现新异常' if fresh else '定时汇报'
