@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import { writeState } from './state-file.mjs';
 import { appUiTimeout, readAppUi } from './app-ui.mjs';
 import { DeviceReceiveTrend } from '../../tools/voice-stability/rtp-trend.mjs';
+import { appMediaStates } from './app-media-evidence.mjs';
 
 const args = process.argv.slice(2);
 const option = name => args[args.indexOf(name) + 1];
@@ -128,7 +129,11 @@ const connected = async (name, after, seconds) => {
       if (line <= cursor) continue;
       cursor = line;
       if (/USB_(?:RX|CELL)_DIAG /.test(line)) (report.current.usbDiagnostics ??= []).push(line);
-      if (/Guru Meditation|PANIC|PeerConnectionState: [18](?!\d)|reason=webrtc_connect_failed|Ringbuffer.*full/.test(line)) throw Error('ESP32 failed during ' + name);
+      const failure = /Guru Meditation|PANIC|PeerConnectionState: [18](?!\d)|reason=webrtc_connect_failed|Ringbuffer.*full/.exec(line);
+      if (failure) {
+        report.current.deviceFailure = {at:line.slice(0,26), event:failure[0].slice(0,96)};
+        throw Error('ESP32 failed during ' + name);
+      }
       const match = line.match(audioPattern);
       if (match) {
         const values = match.slice(1).map(Number);
@@ -185,8 +190,16 @@ try {
 } catch (error) {
   report.phase = stopping() ? 'stopped' : 'interrupted';
   if (!stopping()) {
-    if (report.current) report.rounds.push({...report.current, endedAt: new Date().toISOString(), pass:false, reason: error.message});
-    else report.interruption = error.message;
+    if (report.current) {
+      const endedAt = new Date();
+      if (report.current.deviceTimes?.connected) {
+        const startedAt = Date.parse(report.current.start);
+        const logcat = await adb('logcat', '-d', '-T', (startedAt/1000).toFixed(3), '-v', 'epoch', '-s', 'VoiceIntercom:I').catch(() => '');
+        const states = appMediaStates(logcat, startedAt, endedAt.getTime());
+        if (states.length) report.current.appMediaStates = states;
+      }
+      report.rounds.push({...report.current, endedAt: endedAt.toISOString(), pass:false, reason: error.message});
+    } else report.interruption = error.message;
   }
   await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed: false, device, startedAt, error: error.message, results }, null, 2));
   await image('failure').catch(() => {});
