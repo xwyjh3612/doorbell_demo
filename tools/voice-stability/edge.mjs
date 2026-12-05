@@ -236,6 +236,8 @@ async function steadyCall(c,a){
   for(const line of lines)if(turnChannelEvent.test(line)&&turnEvents.length<48)turnEvents.push(line);
   const point=browserRead.status==='fulfilled'?browserRead.value:{error:String(browserRead.reason).split('\n')[0]};
   const lastMedia=lines.findLast(l=>audio.test(l));
+  const usbRx=lines.findLast(l=>l.includes('USB_RX_DIAG '));
+  const cellChanges=lines.filter(l=>l.includes('USB_CELL_DIAG '));
   if(lastMedia)lastDevice=elapsed;
   point.deviceDelayGrowthMs=deviceReceiveTrend.observe(lastMedia);
   growingDeviceDelay=point.deviceDelayGrowthMs>=1000 ? growingDeviceDelay+1 : 0;
@@ -257,6 +259,7 @@ async function steadyCall(c,a){
   const fatal=lines.find(l=>/PeerConnectionState: [18](?!\d)|Guru Meditation|Interrupt wdt timeout|网络状态: 已断开/.test(l));
   samples.push({atMs:elapsed,...point,deviceRtp:lastMedia||null,deviceAgeMs:elapsed-lastDevice,
    browserAgeMs:elapsed-lastBrowser,statsAgeMs:elapsed-lastStats,rxAgeMs:elapsed-lastRx,txAgeMs:elapsed-lastTx,
+   ...(usbRx?{usbRx}:{}),...(cellChanges.length?{cellChanges}:{}),
    ...(fatal?{deviceFailure:fatal}:{}),...(serialRead.status==='rejected'?{serialError:String(serialRead.reason).split('\n')[0]}:{})});
   await save();
   if(fatal)throw Error('长通话期间 ESP32 媒体断开或重启');

@@ -127,6 +127,7 @@ const connected = async (name, after, seconds) => {
     for (const line of await logs()) {
       if (line <= cursor) continue;
       cursor = line;
+      if (/USB_(?:RX|CELL)_DIAG /.test(line)) (report.current.usbDiagnostics ??= []).push(line);
       if (/Guru Meditation|PANIC|PeerConnectionState: [18](?!\d)|reason=webrtc_connect_failed|Ringbuffer.*full/.test(line)) throw Error('ESP32 failed during ' + name);
       const match = line.match(audioPattern);
       if (match) {

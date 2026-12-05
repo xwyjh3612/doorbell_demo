@@ -6,6 +6,15 @@
 #include <cerrno>
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
+
+#if defined(VOICE_USB_MEDIA_RNDIS) && CONFIG_VOICE_TEST_SILENT_PLAYBACK
+namespace { std::atomic<unsigned> usb_rx_packets{0}; }
+extern "C" unsigned voice_usb_udp_rx_packets(void)
+{
+    return usb_rx_packets.load(std::memory_order_relaxed);
+}
+#endif
 
 VoiceUsbUdp::VoiceUsbUdp(SocketBinder binder) : binder_(binder) { stopped_=xEventGroupCreate(); }
 VoiceUsbUdp::~VoiceUsbUdp() { Disconnect(); if(stopped_)vEventGroupDelete(stopped_); }
@@ -72,6 +81,9 @@ void VoiceUsbUdp::receive()
         }
         if(size==0)continue;
         ++received_;
+#if defined(VOICE_USB_MEDIA_RNDIS) && CONFIG_VOICE_TEST_SILENT_PLAYBACK
+        usb_rx_packets.fetch_add(1, std::memory_order_relaxed);
+#endif
         if(message_callback_)message_callback_(std::string(packet.data(),size));
         // The application callback publishes to the original latest mailbox,
         // replacing old unread packets. No per-packet retry/audio FIFO added.

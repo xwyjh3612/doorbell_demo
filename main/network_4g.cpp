@@ -69,6 +69,22 @@ namespace Network4g {
                              ? arguments[1].int_value : -1;
                 ESP_LOGI(TAG, "MODEM_EVT %s argc=%u p0=%d p1=%d", command.c_str(),
                          (unsigned)arguments.size(), p0, p1);
+#if defined(VOICE_USB_MEDIA_RNDIS) && CONFIG_VOICE_TEST_SILENT_PLAYBACK
+                // CEREG reports location as strings, with an optional mode
+                // prefix on queries. Log changes without exposing the IDs.
+                const size_t cell = p1 >= 0 ? 2 : 1;
+                using Type = AtArgumentValue::Type;
+                if (command == "CEREG" && arguments.size() > cell + 1 &&
+                    arguments[cell].type == Type::String && arguments[cell + 1].type == Type::String &&
+                    !arguments[cell].string_value.empty() && !arguments[cell + 1].string_value.empty()) {
+                    static std::string last_area, last_cell;
+                    const bool area_changed = !last_area.empty() && last_area != arguments[cell].string_value;
+                    const bool cell_changed = !last_cell.empty() && (area_changed || last_cell != arguments[cell + 1].string_value);
+                    ESP_LOGI(TAG, "USB_CELL_DIAG cell_changed=%d area_changed=%d", cell_changed, area_changed);
+                    last_area = arguments[cell].string_value;
+                    last_cell = arguments[cell + 1].string_value;
+                }
+#endif
             }
         });
 

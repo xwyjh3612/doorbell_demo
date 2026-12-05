@@ -39,6 +39,10 @@
 #if CONFIG_VOICE_WIFI_TRANSPORT || defined(VOICE_USB_MEDIA_RNDIS)
 #include "voice_audio_clock.h"
 #endif
+#if defined(VOICE_USB_MEDIA_RNDIS) && CONFIG_VOICE_TEST_SILENT_PLAYBACK
+extern unsigned voice_usb_rndis_rx_frames(void);
+extern unsigned voice_usb_udp_rx_packets(void);
+#endif
 
 #define AUDIO_FRAME_INTERVAL (20)
 #define STR_SAME(a, b)       (strncmp(a, b, sizeof(b) - 1) == 0)
@@ -1022,6 +1026,10 @@ int esp_webrtc_query(esp_webrtc_handle_t handle)
                 (int)rtc->aud_recv_pts, (int)rtc->aud_recv_num, (int)rtc->aud_recv_size,
                 (int)rtc->vid_recv_num, (int)rtc->vid_recv_size);
     }
+#if defined(VOICE_USB_MEDIA_RNDIS) && CONFIG_VOICE_TEST_SILENT_PLAYBACK
+    ESP_LOGI(TAG, "USB_RX_DIAG rndis_frames=%u udp_packets=%u",
+             voice_usb_rndis_rx_frames(), voice_usb_udp_rx_packets());
+#endif
     esp_peer_query(rtc->pc);
     printf("\n");
     // Clear send and receive info

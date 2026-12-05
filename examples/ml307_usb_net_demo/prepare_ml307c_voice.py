@@ -66,6 +66,25 @@ vendor_components = VENDOR / 'components'
 shutil.copytree(vendor_components / 'usb/iot_usbh_rndis', DRIVER, dirs_exist_ok=True)
 patch = ROOT / 'tests/firmware/ml307c-rndis-startup-notices.patch'
 git('apply', '--directory=' + DRIVER.relative_to(ROOT).as_posix(), str(patch))
+if args.product:
+    update('iot_usbh_rndis/iot_usbh_rndis.c', lambda t: replace(replace(t,
+        'static const char *TAG = "usbh_rndis";',
+        '''#include "sdkconfig.h"
+
+#if CONFIG_VOICE_TEST_SILENT_PLAYBACK
+static atomic_uint voice_rx_frames;
+unsigned voice_usb_rndis_rx_frames(void)
+{
+    return atomic_load_explicit(&voice_rx_frames, memory_order_relaxed);
+}
+#endif
+
+static const char *TAG = "usbh_rndis";'''),
+        '            assert(data_len == pmsg.DataLength);',
+        '''            assert(data_len == pmsg.DataLength);
+#if CONFIG_VOICE_TEST_SILENT_PLAYBACK
+            atomic_fetch_add_explicit(&voice_rx_frames, 1, memory_order_relaxed);
+#endif'''))
 
 driver_manifest = DRIVER / 'idf_component.yml'
 driver_spec = yaml.safe_load(driver_manifest.read_text(encoding='utf-8'))
