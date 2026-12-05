@@ -7,6 +7,7 @@ import {DeviceReceiveTrend} from './rtp-trend.mjs';
 import {bounded,recoverPage} from './browser-health.mjs';
 import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
+import {findCrossedStop,findMediaClose} from './edge-call-evidence.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
@@ -142,7 +143,6 @@ const deviceAnswer=/reason=local_answer/;
 const offerCached=/Offer cached, waiting for user/;
 const turnChannelEvent=/AGENT:.*(?:send Channel Bind Request|Receive Channel bind response)|WIFI_ICE: TURN (?:ChannelBind|IPv4 channel confirmed|channel renewed|using Send Indication)|USB TURN ChannelBind/;
 const firmwareFailure=/Brownout detector|rst:0x|Ringbuffer.*full|Error create task.*afe_open|VOICE_AFE: start result=-|Guru Meditation|Interrupt wdt timeout|PeerConnectionState: 8|DTLS: Server handshake return -0x7080|reason=webrtc_connect_failed|网络状态: 已断开|WIFI.*disconnect/i;
-const mediaClose=/远端挂断收尾完成|VOICE_AFE: stop result=0|当前已经空闲|reason=(?:remote_bye|local_close|remote_reject|call_timeout)/;
 const peerStats=c=>evalPage(c,async()=>{
  const peer=pc;
  if(!peer)return {state:'none',ice:'none'};
@@ -193,7 +193,7 @@ async function hold(c,a,connectedAt,whileActive=async()=>{}){
  await side;
  assert.equal(p.peer,'connected','未保持到计划挂断');
  assert((await since(a)).some(line=>audio.test(line)),'未观察到双向 RTP 统计');
- const closed=await until(async()=> (await since(beforeHangup)).find(l=>mediaClose.test(l)),'ESP32未记录媒体关闭',7000);
+ const closed=await until(async()=>findMediaClose(await since(beforeHangup)),'ESP32未记录媒体关闭',7000);
  if(sideError)throw sideError;
  return {holdMs:hangupAt-connectedAt,bidirectional:true,hangup:true,hangupMs:Date.now()-hangupAt,closed:closed.slice(0,26)};
 }
@@ -268,7 +268,7 @@ async function steadyCall(c,a){
  }
  const before=await mark(), end=Date.now();
  await click(c,'btnHangup');
- await until(async()=> (await since(before)).some(l=>mediaClose.test(l)),'ESP32未记录媒体关闭',7000);
+ await until(async()=>findMediaClose(await since(before)),'ESP32未记录媒体关闭',7000);
  return {holdMs:end-started,bidirectional:true,hangup:true,hangupMs:Date.now()-end,samples};
 }
 const waitOffer=async a=>until(async()=> (await since(a)).some(l=>offerCached.test(l)), 'ESP32没有收到来电 offer',8500);
@@ -279,7 +279,7 @@ async function cleanup(a) {
   if(s.hangup)await click(c,'btnHangup').catch(()=>{});else if(s.answer)await click(c,'btnReject').catch(()=>{});
  }
  const lines=await since(a);
- if (lines.some(l=>l.includes('通话状态切换'))&&!lines.some(l=>mediaClose.test(l)))await command('cmd close');
+ if (lines.some(l=>l.includes('通话状态切换'))&&!findMediaClose(lines))await command('cmd close');
 }
 let consecutiveUndelivered=0;
 const noDelivery=/^ESP32没有收到来电 offer$|^网页未?收到设备?来电$|^网页没有收到来电$|^没有全部收到可接听来电$|^设备未先开始呼出$/;
@@ -305,7 +305,7 @@ async function run(name,fn){
  const wentSilent=!result.pass&&!result.rang&&!result.deviceTimes?.connected&&noDelivery.test(result.reason||'');
  consecutiveUndelivered=wentSilent?consecutiveUndelivered+1:0;
  const ts=line=>line?.slice(0,26);
- result.deviceTimes={ring:ts(lines.find(l=>offerCached.test(l)||/reason=local_ring/.test(l))),answered:ts(lines.find(l=>deviceAnswer.test(l)||/reason=peer_accepted/.test(l))),connected:ts(lines.find(l=>dtlsOk.test(l))),closed:ts(lines.find(l=>mediaClose.test(l)))};
+ result.deviceTimes={ring:ts(lines.find(l=>offerCached.test(l)||/reason=local_ring/.test(l))),answered:ts(lines.find(l=>deviceAnswer.test(l)||/reason=peer_accepted/.test(l))),connected:ts(lines.find(l=>dtlsOk.test(l))),closed:ts(findMediaClose(lines))};
  if(!result.pass)result.serialEvidence=lines.filter(l=>!/(?:MQTT (?:UP|SUB)|\{"|psw:|user:|credential)/i.test(l)&&/通话状态切换|Offer cached|PeerConnectionState|Channel bind|USB TURN ChannelBind|Connection OK|LocalIndication|PeerIndication|Failed to send Permission Request|WIFI_ICE:|VOICE_USB_(?:UDP|LINK):|AGENT:.*(?:Send allocate now|Failed to receive request|Failed to recv retry)|ICE 应答|ICE 控制包|DTLS:|AT_(?:RX_)?DIAG|UART.*overflow|Panic|Guru Meditation|AFE.*full|webrtc_connect_failed|network_4g: 网络状态|Send A:|关闭媒体连接|远端挂断收尾完成|Disconnecting/.test(l)).slice(-85);
  result.endpoints=await Promise.all(clients.map(async(c,i)=>({name:c.name,state:await state(c).catch(error=>({error:error.message})),signals:c.history.slice(offsets[i]).filter(m=>!['ice_response','ice_request','candidate','telemetry'].includes(m.type)),errors:c.errors.slice()})));
  if (report.rounds.length%5===0 && (await state(clients[0])).peer==='none') {
@@ -379,11 +379,12 @@ try {
   await command('cmd ring');
   await until(async()=> (await since(a)).some(l=>/reason=local_ring/.test(l)),'设备未先开始呼出');
   const forward=f.releaseOffer;f.releaseOffer=null;forward();
+  const cancelDeadline=Date.now()+9000;
   await until(()=>reject(f,t,'crossed'),'交叉呼叫没有收到明确的重拨提示',9000);
   await until(async()=> (await state(f)).status==='双方同时呼叫，请重拨','页面没有显示交叉呼叫提示',2500);
+  await until(async()=>findCrossedStop(await since(a)),'ESP32没有退出交叉呼叫',Math.max(1,cancelDeadline-Date.now()));
   assert.equal((await since(a)).filter(l=>dtlsOk.test(l)).length,0,'交叉呼叫错误建立了媒体');
   assert(!f.history.some(m=>m.dir==='in'&&m.type==='answer'&&m.t>=t),'取消期间仍将旧信令发为应答');
-  assert((await since(a)).some(l=>/Canceling crossed incoming and outgoing calls|Received reject, closing connection/.test(l)),'ESP32没有退出交叉呼叫');
   await sleep(2800);const next=await mark();
   const result=await single(f,next);
   return {winner:f.name,resolvedWithoutMedia:true,redialPassed:true,...result};
