@@ -17,7 +17,7 @@ static void test_usb_late_response()
     UsbTurnBind bind;
     bind.sent(first, 0);
     bind.sent(latest, 86);
-    assert(!bind.observe(message(0x0109, 'a')));
+    assert(!bind.observe(message(0x0109, 'a'), 140));
     assert(bind.wait_ms(140) == 446);
     assert(!bind.retry(585));
     const auto* retry = bind.retry(586);
@@ -26,14 +26,60 @@ static void test_usb_late_response()
     assert(!bind.retry(1585));
     retry = bind.retry(1586);
     assert(retry && *retry == latest);
-    assert(bind.observe(message(0x0109, 'b')));
+    assert(bind.observe(message(0x0109, 'b'), 1600));
     assert(!bind.retry(3086) && bind.wait_ms(3086) == 0);
 
     bind.sent(first, 5000);
-    assert(bind.observe(message(0x0119, 'a'))); // the library handles rejection
+    assert(bind.observe(message(0x0119, 'a'), 5100)); // the library handles rejection
     assert(!bind.retry(5500));
     bind.sent(latest, 6000);
     assert(!bind.retry(9000) && bind.wait_ms(9000) == 0);
+}
+
+static void test_usb_channel_expiry()
+{
+    auto request = [](char txn) {
+        const uint8_t wire[] = {0,9,0,20,0x21,0x12,0xa4,0x42,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0x0c,0,4,0x40,2,0,0, 0,0x12,0,8,0,1,0xef,0xbd,0xea,0x12,0xd5,0x42};
+        std::string packet(reinterpret_cast<const char*>(wire), sizeof(wire));
+        packet[19] = txn;
+        return packet;
+    };
+    auto response = [&](char txn, uint8_t type) {
+        auto packet = request(txn).substr(0, 20);
+        packet[0] = 1;
+        packet[1] = type;
+        packet[3] = 0;
+        return packet;
+    };
+    const auto media = std::string("\x40\x02\x00\x03\x80\x02\x03", 7);
+    const auto other = std::string("\x40\x03\x00\x03\x80\x02\x03", 7);
+    UsbTurnBind bind;
+    bind.sent(request('a'), 0);
+    assert(bind.observe(response('a', 9), 40));
+    bind.sent(request('b'), 540000);
+    assert(bind.observe(response('b', 9), 540040));
+    assert(!bind.indication_route(media, 1080000));
+    bind.sent(request('c'), 1080000);
+    assert(bind.retry(1080500) && bind.retry(1081500));
+    assert(!bind.retry(1083000));
+    assert(!bind.observe(response('b', 9), 1083020));
+    const auto *route = bind.indication_route(media, 1140041);
+    assert(route && route->number == 0x4002);
+    assert(!bind.indication_route(other, 1140041));
+    assert(bind.observe(response('c', 9), 1150000));
+    assert(!bind.indication_route(media, 1150000));
+
+    // A rejection and a renewal the agent never actually sent both need
+    // the fallback, but neither should bypass the active peer check.
+    bind.sent(request('d'), 1690000);
+    assert(bind.observe(response('d', 0x19), 1690040));
+    assert(bind.indication_route(media, 1690040));
+    UsbTurnBind missing;
+    missing.sent(request('a'), 0);
+    assert(missing.observe(response('a', 9), 40));
+    assert(!missing.indication_route(media, 570039));
+    assert(missing.indication_route(media, 570040));
 }
 
 static void test_send_indication()
@@ -101,4 +147,5 @@ int main()
     assert(!retry.timed_out(5000));
     test_send_indication();
     test_usb_late_response();
+    test_usb_channel_expiry();
 }

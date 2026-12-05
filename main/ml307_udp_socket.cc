@@ -8,6 +8,7 @@
 #ifdef VOICE_USB_MEDIA_RNDIS
 #include "usb_turn_bind.h"
 #include "usb_ice_peer_probe.h"
+#include "esp_random.h"
 #endif
 
 #include <atomic>
@@ -43,6 +44,7 @@ struct UdpConnection {
     std::atomic<unsigned> dtls_drops{0};
     UsbTurnBind usb_turn_bind;
     UsbIcePeerProbe usb_peer_probe;
+    bool usb_using_indications = false;
     IceChannelBindGate channel_bind{UsbIcePeerProbe::grace_ms};
 #else
     IceChannelBindGate channel_bind;
@@ -63,6 +65,19 @@ struct UdpConnection {
     // and the other callback-accessed fields are destroyed.
     std::unique_ptr<Udp> udp;
 };
+
+#ifdef VOICE_USB_MEDIA_RNDIS
+[[gnu::noinline]] static int send_usb_indication(Udp &udp, const std::string &data, int timeout,
+                                               const TurnChannelRoute &route) {
+    std::array<uint8_t, TurnChannelRoute::max_wire> wire;
+    uint8_t txn[12];
+    esp_fill_random(txn, sizeof(txn));
+    const auto length = route.encode_indication(reinterpret_cast<const uint8_t*>(data.data()), data.size(), txn, wire);
+    if (!length) return udp.Send(data, timeout);
+    const int sent = udp.Send(std::string(reinterpret_cast<const char*>(wire.data()), length), timeout);
+    return sent == int(length) ? int(data.size()) : -1;
+}
+#endif
 
 /* ======================= UDP Manager ======================= */
 
@@ -164,13 +179,21 @@ public:
         if (!c || !c->udp) return -1;
 
         std::string data((const char*)buf, len);
+#ifdef VOICE_USB_MEDIA_RNDIS
+        const uint32_t now = esp_timer_get_time() / 1000;
+        if (const auto *route = c->usb_turn_bind.indication_route(data, now)) {
+            if (!c->usb_using_indications) {
+                c->usb_using_indications = true;
+                ESP_LOGW(TAG, "USB TURN using Send Indication: ChannelBind renewal unconfirmed");
+            }
+            return send_usb_indication(*c->udp, data, sock->timeout_sec, *route);
+        }
+#endif
         //ESP_LOGI(TAG, "send %s:%u, len=%d ,timeout=%lld", ip.c_str(), port, len, sock->timeout_sec);
         int r = c->udp->Send(data, sock->timeout_sec);
 #ifdef VOICE_USB_MEDIA_RNDIS
-        if (r == len) {
-            c->usb_turn_bind.sent(data, esp_timer_get_time() / 1000);
-            c->usb_peer_probe.sent(data);
-        }
+        c->usb_turn_bind.sent(data, now); // also retry when the first UDP write failed
+        if (r == len) c->usb_peer_probe.sent(data);
 #endif
         //ESP_LOGI(TAG, "send %s:%u, len=%d, ret=%d", ip.c_str(), port, len, r);
         return r;
@@ -185,7 +208,13 @@ public:
             bool ready = false;
             while (!ready && c->ice_packets.take(packet)) {
 #ifdef VOICE_USB_MEDIA_RNDIS
-                if (c->usb_turn_bind.observe(packet)) ESP_LOGI(TAG, "USB TURN ChannelBind response matched");
+                if (c->usb_turn_bind.observe(packet, now)) {
+                    if (IceUdpInbox::stun_type(packet) == 0x0109 && c->usb_using_indications) {
+                        c->usb_using_indications = false;
+                        ESP_LOGI(TAG, "USB TURN ChannelBind renewed; resuming ChannelData");
+                    }
+                    ESP_LOGI(TAG, "USB TURN ChannelBind response matched");
+                }
                 if (IceUdpInbox::peer_stun_type(packet) == 0x0101) c->usb_peer_probe.stop();
 #endif
                 ready = !c->channel_bind.hold(packet, now);
