@@ -135,6 +135,7 @@ def udp(t):
 
 if args.product:
     update('main/CMakeLists.txt', lambda t: t + '\ntarget_compile_definitions(${COMPONENT_LIB} PRIVATE VOICE_USB_MEDIA_RNDIS=1)\n')
+    update('components/esp_webrtc/CMakeLists.txt', lambda t: t + '\ntarget_compile_definitions(${COMPONENT_LIB} PRIVATE VOICE_USB_MEDIA_RNDIS=1)\n')
 else:
     update('main/network_4g.cpp', network)
 update('main/ml307_udp_socket.cc', udp)
