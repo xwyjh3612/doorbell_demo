@@ -396,9 +396,9 @@ class LogReader:
 class StabilityHistory:
     RECENT_LIMIT = 30
 
-    def __init__(self, reports):
+    def __init__(self, reports, folder=None):
         self.reports = reports
-        self.folder = reports.build / "voice-stability"
+        self.folder = folder or reports.build / "voice-stability"
 
     def status(self):
         report = self.reports.read_json
@@ -484,10 +484,11 @@ class StabilityHistory:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--http-port", type=int, default=18891)
+    parser.add_argument("--stability-dir", type=Path, help="Use a separate stability test campaign directory")
     args = parser.parse_args()
     reader = LogReader()
     calls = CallHistory()
-    stability = StabilityHistory(calls)
+    stability = StabilityHistory(calls, args.stability_dir)
     page = Path(__file__).with_name("index.html")
     stability_page = page.with_name("stability.html")
 

@@ -30,7 +30,7 @@ MAX_GAP = 90
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
 RESET_BANNER = re.compile(r'\brst:0x')
 CRASH = re.compile(r'Guru Meditation|Brownout detector|Interrupt wdt timeout|Entering gdb stub')
-FAULT = re.compile(r'Ringbuffer.*full|Cannot start peer worker|Failed to allocate memory|Error create task.*afe_open|VOICE_AFE: start result=-|网络状态: 已断开|wifi:state:.*-> init')
+FAULT = re.compile(r'Ringbuffer.*full|Cannot start peer worker|Failed to allocate memory|Error create task.*afe_open|VOICE_AFE: start result=-|网络状态: 已断开|wifi:state:.*-> init|USB interface lost IP/link')
 
 
 def stamp(value=None):
@@ -234,7 +234,8 @@ class Watch:
             return
 
         title = '检查发现新异常' if fresh else '定时汇报'
-        text = (f'语音对讲{title}：本周期通过 {passed} 项、失败 {failed} 项；'
+        transport = ' 4G USB ' if getattr(self.args, 'transport', None) == 'usb' else ''
+        text = (f'语音对讲{transport}{title}：本周期通过 {passed} 项、失败 {failed} 项；'
                 f'设备{"在线" if self.online else "离线"}；{MODE_LABELS[mode]}，'
                 f'连续通过批次累计 {self.state["verified"] / 3600:.2f}/{self.args.hours:g} 小时。')
         if self.active:
@@ -410,6 +411,7 @@ class Watch:
             next_batch=self.next_batch(),
             last_batch=self.state.get('last_batch'), issues=self.state['issues'][-30:][::-1],
             checks=self.state['checks'][-72:][::-1], firmware=self.firmware, web=self.web_version,
+            transport=getattr(self.args, 'transport', None),
             queue_enabled=bool(self.args.thread), queue=list(self.state['queue'].values())[-10:][::-1]))
 
     def run(self):
@@ -500,6 +502,7 @@ def main():
     parser.add_argument('--state-dir', type=Path, default=ROOT / 'build/voice-stability')
     parser.add_argument('--node', required=True)
     parser.add_argument('--firmware', required=True)
+    parser.add_argument('--transport', choices=('usb',), help='Label the 4G USB voice campaign separately')
     parser.add_argument('--thread', default=os.environ.get('CODEX_THREAD_ID'))
     parser.add_argument('--codex', default=default_cli())
     parser.add_argument('--hours', type=float, default=10)

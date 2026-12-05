@@ -10,7 +10,7 @@
 .next-test{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}.next-test h2{margin-bottom:4px}.next-test strong{font-size:18px}.section-bar{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}.section-bar h2{margin:0}.section-bar select{font:inherit;background:#0c1220;color:inherit;border:1px solid var(--line);border-radius:6px;padding:4px 8px;max-width:100%}.call-case{min-width:165px;white-space:normal}.call-case small{display:block}.call-reason{white-space:normal;min-width:145px;max-width:270px;overflow-wrap:anywhere}.call-foot{display:block;margin-top:10px}
 </style>
 <main>
-  <header><h1>稳定性测试进度</h1><span id="online" class="tag">连接中</span></header>
+  <header><h1 id="campaign-title">稳定性测试进度</h1><span id="online" class="tag">连接中</span></header>
   <p id="offline" hidden role="status">暂时无法从监督程序读取状态；下面是上一次读到的结果。</p>
   <div class="hero">
     <div class="deck"><div><small>当前阶段</small><div><strong id="mode">正在读取</strong></div></div><div><small>连续已验证</small><div><strong id="verified">—</strong></div></div></div>
@@ -151,6 +151,7 @@ function renderIssues(items){
   if(!items.length)recent.textContent='暂无失败记录';
 }
 function render(s){
+  put('campaign-title',s.transport==='usb'?'4G USB 稳定性测试进度':'稳定性测试进度');
   put('online',s.online?'串口在线':'串口无数据');$('online').className='tag '+(s.online?'ok':'bad');
   put('mode',labels[s.mode]||s.mode);put('verified',`${hours(s.verified)} / ${s.target/3600} 小时`);
   $('progress').max=s.target;$('progress').value=s.verified;

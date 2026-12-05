@@ -53,6 +53,8 @@ if git('-C', str(VENDOR), 'rev-parse', 'HEAD').decode().strip() != VENDOR_VERSIO
     raise RuntimeError('Unexpected Espressif driver version')
 firmware_paths = ['CMakeLists.txt', 'sdkconfig.defaults', 'sdkconfig.defaults.esp32s3',
                   'partitions.csv', 'dependencies.lock', 'main', 'components', 'common']
+if args.product:
+    firmware_paths.append('tools/cmake')
 voice_commit = BASELINE
 if args.product:
     if git('status', '--porcelain', '--untracked-files=normal', '--', 'sdkconfig', *firmware_paths):

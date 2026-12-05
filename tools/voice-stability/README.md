@@ -19,6 +19,8 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 需要每 25 分钟汇报一次时，在启动命令加 `--review-minutes 25 --report-every-review`。开机观察期没有新测试结果或异常时，只更新状态页。复测开始后恢复定时汇报，复测结果和新异常仍会发送。关闭 `--report-every-review` 后，只通知新异常。
 
+4G USB 压测使用独立目录，例如 `--state-dir build/voice-stability-usb-48h --transport usb --hours 48`。本地状态页用相同路径启动：`server.py --stability-dir build/voice-stability-usb-48h`。先从串口确认 RNDIS 已拿到 IP 且模组数据拨号成功；通话时以 `WebRTC media transport: USB RNDIS` 日志确认媒体路径。MQTT 信令仍走 AT。
+
 通知入队失败可在 `build/voice-stability/queue.log` 查看原因。如果 Codex CLI 因本地 daemon 已运行而拒绝嵌入式连接，监督程序会用 `--remote unix://` 重试一次。超时或其他结果不明的失败不会自动重发，以免产生重复会话消息。
 
 仅更新监督脚本时，可以在上一批正常结束后用 `--resume-between-batches` 重启监督程序。仅当近期快照显示设备在线、上一批通过且固件和网页版本一致时，才保留累计通过时间。
