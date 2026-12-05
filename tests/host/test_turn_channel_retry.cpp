@@ -1,6 +1,40 @@
 #include <cassert>
 #include "turn_channel_retry.h"
 #include "turn_channel_route.h"
+#include "usb_turn_bind.h"
+
+static void test_usb_late_response()
+{
+    auto message = [](uint16_t type, char transaction) {
+        std::string bytes(20, '\0');
+        bytes[0] = type >> 8;
+        bytes[1] = type & 255;
+        bytes.replace(4, 4, "\x21\x12\xa4\x42", 4);
+        bytes[19] = transaction;
+        return bytes;
+    };
+    const auto first = message(0x0009, 'a'), latest = message(0x0009, 'b');
+    UsbTurnBind bind;
+    bind.sent(first, 0);
+    bind.sent(latest, 86);
+    assert(!bind.observe(message(0x0109, 'a')));
+    assert(bind.wait_ms(140) == 446);
+    assert(!bind.retry(585));
+    const auto* retry = bind.retry(586);
+    assert(retry && *retry == latest);
+    bind.sent(latest, 800); // a repeat must not indefinitely extend the window
+    assert(!bind.retry(1585));
+    retry = bind.retry(1586);
+    assert(retry && *retry == latest);
+    assert(bind.observe(message(0x0109, 'b')));
+    assert(!bind.retry(3086) && bind.wait_ms(3086) == 0);
+
+    bind.sent(first, 5000);
+    assert(bind.observe(message(0x0119, 'a'))); // the library handles rejection
+    assert(!bind.retry(5500));
+    bind.sent(latest, 6000);
+    assert(!bind.retry(9000) && bind.wait_ms(9000) == 0);
+}
 
 static void test_send_indication()
 {
@@ -66,4 +100,5 @@ int main()
     assert(!retry.retry_due(1250));
     assert(!retry.timed_out(5000));
     test_send_indication();
+    test_usb_late_response();
 }

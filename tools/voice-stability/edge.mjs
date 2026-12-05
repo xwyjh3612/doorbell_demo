@@ -140,7 +140,7 @@ const dtlsOk=/reason=webrtc_connected/;
 const audio=/Send A:-?\d+ \[([1-9]\d*):[1-9]\d*\] Recv A:-?\d+ \[([1-9]\d*):[1-9]\d*\]/;
 const deviceAnswer=/reason=local_answer/;
 const offerCached=/Offer cached, waiting for user/;
-const turnChannelEvent=/AGENT:.*(?:send Channel Bind Request|Receive Channel bind response)|WIFI_ICE: TURN (?:ChannelBind|IPv4 channel confirmed|channel renewed|using Send Indication)/;
+const turnChannelEvent=/AGENT:.*(?:send Channel Bind Request|Receive Channel bind response)|WIFI_ICE: TURN (?:ChannelBind|IPv4 channel confirmed|channel renewed|using Send Indication)|USB TURN ChannelBind/;
 const firmwareFailure=/Brownout detector|rst:0x|Ringbuffer.*full|Error create task.*afe_open|VOICE_AFE: start result=-|Guru Meditation|Interrupt wdt timeout|PeerConnectionState: 8|DTLS: Server handshake return -0x7080|reason=webrtc_connect_failed|网络状态: 已断开|WIFI.*disconnect/i;
 const mediaClose=/远端挂断收尾完成|VOICE_AFE: stop result=0|当前已经空闲|reason=(?:remote_bye|local_close|remote_reject|call_timeout)/;
 const peerStats=c=>evalPage(c,async()=>{
@@ -306,7 +306,7 @@ async function run(name,fn){
  consecutiveUndelivered=wentSilent?consecutiveUndelivered+1:0;
  const ts=line=>line?.slice(0,26);
  result.deviceTimes={ring:ts(lines.find(l=>offerCached.test(l)||/reason=local_ring/.test(l))),answered:ts(lines.find(l=>deviceAnswer.test(l)||/reason=peer_accepted/.test(l))),connected:ts(lines.find(l=>dtlsOk.test(l))),closed:ts(lines.find(l=>mediaClose.test(l)))};
- if(!result.pass)result.serialEvidence=lines.filter(l=>!/(?:MQTT (?:UP|SUB)|\{"|psw:|user:|credential)/i.test(l)&&/通话状态切换|Offer cached|PeerConnectionState|Channel bind|Connection OK|LocalIndication|PeerIndication|Failed to send Permission Request|WIFI_ICE:|VOICE_USB_(?:UDP|LINK):|AGENT:.*(?:Send allocate now|Failed to receive request|Failed to recv retry)|ICE 应答|ICE 控制包|DTLS:|AT_(?:RX_)?DIAG|UART.*overflow|Panic|Guru Meditation|AFE.*full|webrtc_connect_failed|network_4g: 网络状态|Send A:|关闭媒体连接|远端挂断收尾完成|Disconnecting/.test(l)).slice(-85);
+ if(!result.pass)result.serialEvidence=lines.filter(l=>!/(?:MQTT (?:UP|SUB)|\{"|psw:|user:|credential)/i.test(l)&&/通话状态切换|Offer cached|PeerConnectionState|Channel bind|USB TURN ChannelBind|Connection OK|LocalIndication|PeerIndication|Failed to send Permission Request|WIFI_ICE:|VOICE_USB_(?:UDP|LINK):|AGENT:.*(?:Send allocate now|Failed to receive request|Failed to recv retry)|ICE 应答|ICE 控制包|DTLS:|AT_(?:RX_)?DIAG|UART.*overflow|Panic|Guru Meditation|AFE.*full|webrtc_connect_failed|network_4g: 网络状态|Send A:|关闭媒体连接|远端挂断收尾完成|Disconnecting/.test(l)).slice(-85);
  result.endpoints=await Promise.all(clients.map(async(c,i)=>({name:c.name,state:await state(c).catch(error=>({error:error.message})),signals:c.history.slice(offsets[i]).filter(m=>!['ice_response','ice_request','candidate','telemetry'].includes(m.type)),errors:c.errors.slice()})));
  if (report.rounds.length%5===0 && (await state(clients[0])).peer==='none') {
   const heapAnchor=await mark().catch(()=>'');

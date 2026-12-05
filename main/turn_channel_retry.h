@@ -27,6 +27,13 @@ public:
         return true;
     }
 
+    uint32_t wait_ms(uint32_t now) const {
+        if (!pending_) return 0;
+        const uint32_t deadline = remaining_ == 2 ? 500 : remaining_ == 1 ? 1500 : 3000;
+        const uint32_t elapsed = now - sent_at_;
+        return elapsed < deadline ? deadline - elapsed : 1;
+    }
+
 private:
     uint32_t sent_at_ = 0;
     unsigned remaining_ = 0;

@@ -5,6 +5,9 @@
 #include "at_modem.h"
 #include "latest_udp_packet.h"
 #include "ice_udp_inbox.h"
+#ifdef VOICE_USB_MEDIA_RNDIS
+#include "usb_turn_bind.h"
+#endif
 
 #include <atomic>
 #include <string>
@@ -37,6 +40,7 @@ struct UdpConnection {
 #ifdef VOICE_USB_MEDIA_RNDIS
     IceUdpInbox dtls_packets;
     std::atomic<unsigned> dtls_drops{0};
+    UsbTurnBind usb_turn_bind;
 #endif
     IceChannelBindGate channel_bind;
     std::atomic<unsigned> ice_drops{0};
@@ -158,6 +162,9 @@ public:
         std::string data((const char*)buf, len);
         //ESP_LOGI(TAG, "send %s:%u, len=%d ,timeout=%lld", ip.c_str(), port, len, sock->timeout_sec);
         int r = c->udp->Send(data, sock->timeout_sec);
+#ifdef VOICE_USB_MEDIA_RNDIS
+        if (r == len) c->usb_turn_bind.sent(data, esp_timer_get_time() / 1000);
+#endif
         //ESP_LOGI(TAG, "send %s:%u, len=%d, ret=%d", ip.c_str(), port, len, r);
         return r;
     }
@@ -170,6 +177,9 @@ public:
             std::string packet;
             bool ready = false;
             while (!ready && c->ice_packets.take(packet)) {
+#ifdef VOICE_USB_MEDIA_RNDIS
+                if (c->usb_turn_bind.observe(packet)) ESP_LOGI(TAG, "USB TURN ChannelBind response matched");
+#endif
                 ready = !c->channel_bind.hold(packet, now);
                 if (!ready) ESP_LOGI(TAG, "等待对端 ICE 应答后交付 TURN 通道确认");
             }
@@ -183,6 +193,10 @@ public:
                 }
             }
 #ifdef VOICE_USB_MEDIA_RNDIS
+            if (const auto *request = c->usb_turn_bind.retry(now)) {
+                const auto sent = c->udp->Send(*request, 0);
+                ESP_LOGI(TAG, "USB TURN ChannelBind retry: %s", sent == int(request->size()) ? "sent" : "send failed");
+            }
             if (!ready) ready = c->dtls_packets.take(packet);
 #endif
             if (ready || c->latest_packet.take(packet)) {
@@ -223,6 +237,10 @@ public:
         for (const auto &kv : conns) {
             const uint32_t remaining = kv.second->channel_bind.remaining(now);
             if (remaining != 0 && remaining < wait_ms) wait_ms = remaining;
+#ifdef VOICE_USB_MEDIA_RNDIS
+            const uint32_t retry = kv.second->usb_turn_bind.wait_ms(now);
+            if (retry != 0 && retry < wait_ms) wait_ms = retry;
+#endif
         }
         return wait_ms;
     }

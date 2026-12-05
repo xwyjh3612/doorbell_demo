@@ -95,11 +95,16 @@ const command = async command => {
   const response = await fetch(consoleUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command }), signal: AbortSignal.timeout(3000) });
   if (!response.ok) throw Error('Device command rejected: ' + command);
 };
-const waitLog = async (pattern, after) => {
+const waitLog = async (pattern, after, retainHandshake = false) => {
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
-    const match = (await logs()).find(line => line > after && pattern.test(line));
+    const lines = (await logs()).filter(line => line > after);
+    const match = lines.find(line => pattern.test(line));
     if (match) return match;
+    if (retainHandshake) {
+      report.current.serialEvidence = [...new Set([...(report.current.serialEvidence || []),
+        ...lines.filter(line => /PeerConnectionState:|DTLS:|Channel [Bb]ind|USB TURN ChannelBind|VOICE_USB_UDP:|Connection OK/.test(line))])].slice(-48);
+    }
     await pause(300);
   }
   throw Error('Expected ESP32 log missing: ' + pattern);
@@ -111,7 +116,7 @@ const image = async name => {
 const audioPattern = /Send A:(-?\d+) \[(\d+):(\d+)\] Recv A:(-?\d+) \[(\d+):(\d+)\]/;
 const connected = async (name, after, seconds) => {
   await waitUi('通话中');
-  const connection = await waitLog(/reason=webrtc_connected/, after);
+  const connection = await waitLog(/reason=webrtc_connected/, after, true);
   report.current.deviceTimes = {connected: connection.split(' ', 1)[0]};
   const samples = new Map(), started = Date.now(), deadline = started + seconds * 1000;
   const trend = new DeviceReceiveTrend();
