@@ -21,6 +21,8 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 4G USB 压测使用独立目录，例如 `--state-dir build/voice-stability-usb-48h --transport usb --hours 48`。本地状态页用相同路径启动：`server.py --stability-dir build/voice-stability-usb-48h`。先从串口确认 RNDIS 已拿到 IP 且模组数据拨号成功；通话时以 `WebRTC media transport: USB RNDIS` 日志确认媒体路径。MQTT 信令仍走 AT。
 
+修复验收用 `python tools/voice-stability/verify_usb_regressions.py` 查看。只计当前固件哈希的记录：App 和 Edge 各方向的长通话分别连续通过三批，每通至少 30 分钟；App 呼出握手、三端呼入、设备呼出抢接和交叉后重拨分别连续通过十批。同批重复只计一次，复现失败后该场景从零开始。旧报告没有固件哈希的留作排查证据，不计入新版本验收。
+
 通知入队失败可在 `build/voice-stability/queue.log` 查看原因。如果 Codex CLI 因本地 daemon 已运行而拒绝嵌入式连接，监督程序会用 `--remote unix://` 重试一次。超时或其他结果不明的失败不会自动重发，以免产生重复会话消息。
 
 仅更新监督脚本时，可以在上一批正常结束后用 `--resume-between-batches` 重启监督程序。仅当近期快照显示设备在线、上一批通过且固件和网页版本一致时，才保留累计通过时间。

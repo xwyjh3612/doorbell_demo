@@ -49,6 +49,7 @@ if (reportPath && process.env.VOICE_TEST_AVD) {
 await fs.mkdir(output, { recursive: true });
 const results = [], startedAt = new Date().toISOString();
 const report = {client: 'android', phase: 'running', started: startedAt, rounds: []};
+if (process.env.VOICE_TEST_FIRMWARE) report.firmwareSha256 = process.env.VOICE_TEST_FIRMWARE;
 const save = async () => { if (reportPath) await writeState(reportPath, report); };
 const stopping = () => stopFile && existsSync(stopFile);
 const checkStop = () => { if (stopping()) throw Error('测试维护暂停'); };
