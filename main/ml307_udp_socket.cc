@@ -8,6 +8,7 @@
 #ifdef VOICE_USB_MEDIA_RNDIS
 #include "usb_turn_bind.h"
 #include "usb_ice_peer_probe.h"
+#include "udp_receive_wait.h"
 #include "esp_random.h"
 #endif
 
@@ -376,6 +377,16 @@ int udp_socket_recvfrom_nowait(udp_socket_t *sock,
                                int len,
                                bool nowait)
 {
+#ifdef VOICE_USB_MEDIA_RNDIS
+    const uint32_t timeout_ms = (sock && sock->timeout_sec > 0) ? sock->timeout_sec : 0;
+    return udp_receive_with_deadline(timeout_ms, nowait,
+        [] { return uint32_t(esp_timer_get_time() / 1000); },
+        [&] { return g_udp.recv_any(addr, buf, len); },
+        [](uint32_t remaining) {
+            const auto ticks = pdMS_TO_TICKS(g_udp.next_control_wait(remaining));
+            xEventGroupWaitBits(udp_event, UDP_EVT_RX, pdTRUE, pdFALSE, ticks ? ticks : 1);
+        });
+#else
     // A second buffered STUN packet may already be ready with no new event.
     int ready = g_udp.recv_any(addr, buf, len);
     if (nowait || ready != 0) return ready;
@@ -396,6 +407,7 @@ int udp_socket_recvfrom_nowait(udp_socket_t *sock,
     // A deferred control packet can also become ready when the wait expires.
     int r = g_udp.recv_any(addr, buf, len);
     return (r > 0) ? r : 0;  // 返回实际读取的数据长度
+#endif
 }
 
 void udp_socket_close(udp_socket_t *) {
