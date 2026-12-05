@@ -67,6 +67,10 @@ public:
         return stun_type(turn_data(bytes));
     }
 
+    static bool is_peer_binding_probe(std::string_view bytes) {
+        return stun_type(bytes) == 0x0016 && stun_type(turn_data(bytes, true)) == 0x0001;
+    }
+
     // Keep DTLS handshake flights away from the latest-only RTP mailbox.
     // These records may be direct, or carried in TURN Data/ChannelData.
     static bool is_dtls_control(std::string_view bytes) {
@@ -87,8 +91,8 @@ public:
     }
 
 private:
-    static std::string_view turn_data(std::string_view bytes) {
-        if (stun_type(bytes) == 0x0017) { // TURN Data Indication wraps a peer packet.
+    static std::string_view turn_data(std::string_view bytes, bool outgoing = false) {
+        if (stun_type(bytes) == (outgoing ? 0x0016 : 0x0017)) { // TURN Send/Data Indication wraps a peer packet.
             for (size_t at = 20; at + 4 <= bytes.size();) {
                 const auto attr = u16(bytes, at), n = u16(bytes, at + 2);
                 const size_t next = at + 4 + ((n + 3u) & ~3u);
@@ -151,6 +155,8 @@ public:
     static constexpr uint32_t grace_ms = 350;
     static constexpr size_t max_pending = 8;
 
+    explicit IceChannelBindGate(uint32_t grace = grace_ms) : grace_(grace) {}
+
     bool hold(std::string& packet, uint32_t now) {
         if (IceUdpInbox::peer_stun_type(packet) == 0x0101) peer_confirmed_ = true;
         if (IceUdpInbox::stun_type(packet) != 0x0109) return false;
@@ -184,10 +190,11 @@ public:
     uint32_t remaining(uint32_t now) const {
         if (!started_ || peer_confirmed_) return 0;
         const uint32_t elapsed = now - deferred_at_;
-        return elapsed < grace_ms ? grace_ms - elapsed : 0;
+        return elapsed < grace_ ? grace_ - elapsed : 0;
     }
 
 private:
+    const uint32_t grace_;
     bool started_ = false;
     bool peer_confirmed_ = false;
     uint32_t deferred_at_ = 0;

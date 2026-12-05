@@ -1,5 +1,6 @@
 #include "ice_udp_inbox.h"
 #include "latest_udp_packet.h"
+#include "usb_ice_peer_probe.h"
 
 #include <cassert>
 #include <cstdio>
@@ -60,6 +61,40 @@ int main() {
     assert(no_peer_reply.take_ready(result, 2350) && result == second_bind_ok);
     assert(no_peer_reply.take_ready(result, 2350) && result == turn_bind_ok);
     assert(!no_peer_reply.hold(result, 2350));
+
+    // Batch 27: relay confirmation arrived first; the prior gate released it
+    // at 350 ms and the agent failed immediately without starting DTLS.
+    auto probe = turn_indication;
+    probe[1] = 0x16;
+    probe[turn_indication.size() - 20] = 0;
+    auto newer_probe = probe;
+    newer_probe.back() = 2;
+    assert(IceUdpInbox::is_peer_binding_probe(probe));
+    assert(!IceUdpInbox::is_peer_binding_probe(turn_indication));
+    UsbIcePeerProbe retry;
+    retry.sent(probe);
+    IceChannelBindGate usb(UsbIcePeerProbe::grace_ms);
+    result = turn_bind_ok;
+    assert(usb.hold(result, 1000));
+    retry.sent(newer_probe);
+    retry.sent(turn_audio);
+    assert(retry.wait_ms(usb.remaining(1249)) == 1);
+    assert(retry.retry(usb.remaining(1249)).empty());
+    assert(retry.retry(usb.remaining(1250)) == newer_probe);
+    assert(retry.retry(usb.remaining(1350)).empty());
+    assert(!usb.take_ready(result, 1350));
+    result = turn_indication;
+    assert(!usb.hold(result, 1720)); // deliver the peer response first
+    assert(usb.take_ready(result, 1720) && result == turn_bind_ok);
+
+    IceChannelBindGate no_usb_reply(UsbIcePeerProbe::grace_ms);
+    assert(no_usb_reply.hold(result, 1000));
+    assert(!no_usb_reply.take_ready(result, 2099));
+    assert(no_usb_reply.take_ready(result, 2100) && result == turn_bind_ok);
+    UsbIcePeerProbe already_connected;
+    already_connected.sent(probe);
+    already_connected.stop();
+    assert(already_connected.retry(850).empty());
 
     // The same complete record with a TURN wrapper exceeds the vendor's
     // scratch capacity. It is passed through without a truncated wrapper.

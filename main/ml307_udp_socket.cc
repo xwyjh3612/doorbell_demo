@@ -7,6 +7,7 @@
 #include "ice_udp_inbox.h"
 #ifdef VOICE_USB_MEDIA_RNDIS
 #include "usb_turn_bind.h"
+#include "usb_ice_peer_probe.h"
 #endif
 
 #include <atomic>
@@ -41,8 +42,11 @@ struct UdpConnection {
     IceUdpInbox dtls_packets;
     std::atomic<unsigned> dtls_drops{0};
     UsbTurnBind usb_turn_bind;
-#endif
+    UsbIcePeerProbe usb_peer_probe;
+    IceChannelBindGate channel_bind{UsbIcePeerProbe::grace_ms};
+#else
     IceChannelBindGate channel_bind;
+#endif
     std::atomic<unsigned> ice_drops{0};
     unsigned oversized_rx = 0;
     unsigned unwrapped_dtls = 0;
@@ -163,7 +167,10 @@ public:
         //ESP_LOGI(TAG, "send %s:%u, len=%d ,timeout=%lld", ip.c_str(), port, len, sock->timeout_sec);
         int r = c->udp->Send(data, sock->timeout_sec);
 #ifdef VOICE_USB_MEDIA_RNDIS
-        if (r == len) c->usb_turn_bind.sent(data, esp_timer_get_time() / 1000);
+        if (r == len) {
+            c->usb_turn_bind.sent(data, esp_timer_get_time() / 1000);
+            c->usb_peer_probe.sent(data);
+        }
 #endif
         //ESP_LOGI(TAG, "send %s:%u, len=%d, ret=%d", ip.c_str(), port, len, r);
         return r;
@@ -179,11 +186,17 @@ public:
             while (!ready && c->ice_packets.take(packet)) {
 #ifdef VOICE_USB_MEDIA_RNDIS
                 if (c->usb_turn_bind.observe(packet)) ESP_LOGI(TAG, "USB TURN ChannelBind response matched");
+                if (IceUdpInbox::peer_stun_type(packet) == 0x0101) c->usb_peer_probe.stop();
 #endif
                 ready = !c->channel_bind.hold(packet, now);
                 if (!ready) ESP_LOGI(TAG, "等待对端 ICE 应答后交付 TURN 通道确认");
             }
-            if (!ready) ready = c->channel_bind.take_ready(packet, now);
+            if (!ready && c->channel_bind.take_ready(packet, now)) {
+                ready = true;
+#ifdef VOICE_USB_MEDIA_RNDIS
+                c->usb_peer_probe.stop();
+#endif
+            }
             if (!c->pending_dtls.empty()) {
                 if (now - c->pending_dtls_at >= 3500) c->pending_dtls.clear();
                 else if (!ready && !IceUdpInbox::for_peer(c->pending_dtls, len).empty()) {
@@ -193,6 +206,11 @@ public:
                 }
             }
 #ifdef VOICE_USB_MEDIA_RNDIS
+            auto probe = c->usb_peer_probe.retry(c->channel_bind.remaining(now));
+            if (!probe.empty()) {
+                const auto sent = c->udp->Send(probe, 0);
+                ESP_LOGI(TAG, "USB ICE peer probe retry: %s", sent == int(probe.size()) ? "sent" : "send failed");
+            }
             if (const auto *request = c->usb_turn_bind.retry(now)) {
                 const auto sent = c->udp->Send(*request, 0);
                 ESP_LOGI(TAG, "USB TURN ChannelBind retry: %s", sent == int(request->size()) ? "sent" : "send failed");
@@ -235,12 +253,13 @@ public:
     uint32_t next_control_wait(uint32_t wait_ms) const {
         const uint32_t now = esp_timer_get_time() / 1000;
         for (const auto &kv : conns) {
-            const uint32_t remaining = kv.second->channel_bind.remaining(now);
-            if (remaining != 0 && remaining < wait_ms) wait_ms = remaining;
+            uint32_t remaining = kv.second->channel_bind.remaining(now);
 #ifdef VOICE_USB_MEDIA_RNDIS
+            remaining = kv.second->usb_peer_probe.wait_ms(remaining);
             const uint32_t retry = kv.second->usb_turn_bind.wait_ms(now);
             if (retry != 0 && retry < wait_ms) wait_ms = retry;
 #endif
+            if (remaining != 0 && remaining < wait_ms) wait_ms = remaining;
         }
         return wait_ms;
     }
