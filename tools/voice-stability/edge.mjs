@@ -7,7 +7,7 @@ import {DeviceReceiveTrend} from './rtp-trend.mjs';
 import {bounded,recoverPage} from './browser-health.mjs';
 import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
-import {findCrossedStop,findMediaClose} from './edge-call-evidence.mjs';
+import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin} from './edge-call-evidence.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
@@ -115,7 +115,12 @@ async function openPage(c){
  });
  page.on('pageerror',e=>errors.push(e.message));
  page.on('websocket',socket=>{for(const [event,dir] of [['framereceived','in'],['framesent','out']]) socket.on(event,frame=>{
-  try{const m=JSON.parse(frame.payload); history.push({dir,type:m.type,t:Date.now(),id:m.callId,...(m.type==='reject'?{reason:m.data,answeredBy:m.answeredBy}: {})});}catch{}
+  try{
+   const m=JSON.parse(frame.payload);
+   const event={dir,type:m.type,t:Date.now(),id:m.callId,...(m.type==='reject'?{reason:m.data,answeredBy:m.answeredBy}: {})};
+   if(dir==='out'&&m.type==='offer')Object.defineProperty(event,'origin',{value:offerOrigin(m.data)});
+   history.push(event);
+  }catch{}
  });});
  if(!process.argv.includes('--live')) await page.route('**/index2.html?device=*',async route=>{
   const source=await fs.readFile('audio_server/src/main/resources/static/index2.html','utf8');
@@ -200,7 +205,7 @@ async function hold(c,a,connectedAt,whileActive=async()=>{}){
 async function steadyCall(c,a){
  if(process.env.VOICE_TEST_DEVICE_CALLS==='1'){
   await command('cmd ring');await until(async()=>(await state(c)).answer,'网页没有收到来电');await click(c,'btnAnswer');
- }else{await dial(c);await waitOffer(a);await command('cmd answer');}
+ }else{await dial(c);await answerIncoming(a,c);}
  const started=await linked(c,a), samples=[];
  report.current.samples=samples;
  const turnEvents=report.current.turnEvents=[];
@@ -271,7 +276,19 @@ async function steadyCall(c,a){
  await until(async()=>findMediaClose(await since(before)),'ESP32未记录媒体关闭',7000);
  return {holdMs:end-started,bidirectional:true,hangup:true,hangupMs:Date.now()-end,samples};
 }
-const waitOffer=async a=>until(async()=> (await since(a)).some(l=>offerCached.test(l)), 'ESP32没有收到来电 offer',8500);
+const waitOffer=async(a,c)=>{
+ const latest=c.history.findLast(m=>m.dir==='out'&&m.type==='offer');
+ assert(latest?.origin,'拨测未记录本轮来电标识');
+ const match={};
+ if(report.current)report.current.offerMatch=match;
+ const line=await until(async()=>findCachedOffer(await since(a),latest.origin),'ESP32没有收到来电 offer',8500);
+ match.ringAt=line.slice(0,26);
+};
+async function answerIncoming(a,c){
+ await waitOffer(a,c);
+ await command('cmd answer');
+ await until(async()=> (await since(a)).some(l=>deviceAnswer.test(l)), '设备未执行接听');
+}
 async function cleanup(a) {
  for(const c of clients){c.captureOffer=false;c.releaseOffer=null;c.injectBundle=false;}
  for(const c of clients) {
@@ -294,7 +311,9 @@ async function run(name,fn){
  if(report.current.turnEvents)result.turnEvents=report.current.turnEvents;
  result.durationMs=Date.now()-t;
  const lines=await since(a);
- result.rang=lines.some(l=>offerCached.test(l)); result.deviceAccepted=lines.some(l=>deviceAnswer.test(l));
+ const match=report.current.offerMatch;
+ result.rang=match ? Boolean(match.ringAt) : lines.some(l=>offerCached.test(l));
+ result.deviceAccepted=lines.some(l=>deviceAnswer.test(l));
  if(!result.pass)result.iceErrors=await Promise.all(clients.map(async c=>({endpoint:c.name,
   events:(await evalPage(c,()=>window.__voiceIceErrors).catch(()=>[])).filter(event=>event.at>=t)})));
  result.deviceMediaConnections=lines.filter(l=>dtlsOk.test(l)).length;
@@ -302,10 +321,10 @@ async function run(name,fn){
  result.unwrappedDtls=lines.filter(l=>/交付完整 DTLS 记录|Delivered complete DTLS record/.test(l)).map(l=>l.match(/\d+ -> \d+ bytes/)?.[0]);
  result.turnPermissionRetries=lines.filter(l=>/WIFI_ICE: TURN CreatePermission retry:/.test(l)).map(l=>l.split('retry: ')[1]);
  result.firmware=lines.filter(l=>firmwareFailure.test(l)||/Cannot start peer worker|esp-aes: Failed to allocate memory|Error creating RestrictedPinnedToCore|MQTT.*队列不可用/.test(l)).slice(-12);
- const wentSilent=!result.pass&&!result.rang&&!result.deviceTimes?.connected&&noDelivery.test(result.reason||'');
+ const wentSilent=!result.pass&&!result.rang&&result.deviceMediaConnections===0&&noDelivery.test(result.reason||'');
  consecutiveUndelivered=wentSilent?consecutiveUndelivered+1:0;
  const ts=line=>line?.slice(0,26);
- result.deviceTimes={ring:ts(lines.find(l=>offerCached.test(l)||/reason=local_ring/.test(l))),answered:ts(lines.find(l=>deviceAnswer.test(l)||/reason=peer_accepted/.test(l))),connected:ts(lines.find(l=>dtlsOk.test(l))),closed:ts(findMediaClose(lines))};
+ result.deviceTimes={ring:match ? match.ringAt : ts(lines.find(l=>offerCached.test(l)||/reason=local_ring/.test(l))),answered:ts(lines.find(l=>deviceAnswer.test(l)||/reason=peer_accepted/.test(l))),connected:ts(lines.find(l=>dtlsOk.test(l))),closed:ts(findMediaClose(lines))};
  if(!result.pass)result.serialEvidence=lines.filter(l=>!/(?:MQTT (?:UP|SUB)|\{"|psw:|user:|credential)/i.test(l)&&/通话状态切换|Offer cached|PeerConnectionState|Channel bind|USB TURN ChannelBind|Connection OK|LocalIndication|PeerIndication|Failed to send Permission Request|WIFI_ICE:|VOICE_USB_(?:UDP|LINK):|AGENT:.*(?:Send allocate now|Failed to receive request|Failed to recv retry)|ICE 应答|ICE 控制包|DTLS:|AT_(?:RX_)?DIAG|UART.*overflow|Panic|Guru Meditation|AFE.*full|webrtc_connect_failed|network_4g: 网络状态|Send A:|关闭媒体连接|远端挂断收尾完成|Disconnecting/.test(l)).slice(-85);
  result.endpoints=await Promise.all(clients.map(async(c,i)=>({name:c.name,state:await state(c).catch(error=>({error:error.message})),signals:c.history.slice(offsets[i]).filter(m=>!['ice_response','ice_request','candidate','telemetry'].includes(m.type)),errors:c.errors.slice()})));
  if (report.rounds.length%5===0 && (await state(clients[0])).peer==='none') {
@@ -321,8 +340,7 @@ async function run(name,fn){
  await sleep(report.targetMinutes ? Math.max(2800, 13500-(Date.now()-t)) : 3000);
 }
 async function single(c,a){
- await dial(c);await waitOffer(a); await command('cmd answer');
- await until(async()=> (await since(a)).some(l=>deviceAnswer.test(l)), '设备未执行接听');
+ await dial(c);await answerIncoming(a,c);
  return hold(c,a,await linked(c,a));
 }
 const save=()=>writeReport(path,report);
@@ -333,11 +351,11 @@ try {
   await dialTogether(clients);
   await until(()=>clients.filter(c=>reject(c,t,'busy')).length>=2,'没有向两个竞争来电返回占线',9000);
   const busy=clients.filter(c=>reject(c,t,'busy'));assert.equal(busy.length,2);
-  const winner=clients.find(c=>!busy.includes(c));await waitOffer(a);await command('cmd answer');
+  const winner=clients.find(c=>!busy.includes(c));await answerIncoming(a,winner);
   return {winner:winner.name,rejected:busy.map(c=>c.name),...await hold(winner,a,await linked(winner,a))};
  };
  const duringCall=async(a)=>{
-  await dial(f);await waitOffer(a);await command('cmd answer');const at=await linked(f,a);
+  await dial(f);await answerIncoming(a,f);const at=await linked(f,a);
   return {winner:f.name,rejected:[e.name,g.name],...await hold(f,a,at,async()=>{
    await dialTogether([e,g]);
    await until(()=>reject(e,at,'busy')&&reject(g,at,'busy'),'通话中后来两端未收到占线',2800);
@@ -366,7 +384,7 @@ try {
   return {winner:f.name,rejected:[e.name,g.name],...await hold(f,a,await linked(f,a))};
  };
  const callerFirst=async(a,t)=>{
-  await dial(f);await waitOffer(a);
+  await dial(f);await waitOffer(a,f);
   await command('cmd ring');
   await until(async()=> (await since(a)).some(l=>/当前状态 incoming 不允许再次呼出/.test(l)),'设备没有保留先到的来电');
   assert(!reject(f,t,'crossed'),'首个来电被误判为交叉');
@@ -416,7 +434,7 @@ try {
   const started=Date.now();
   const probe={at:new Date(started).toISOString(),ok:false};
   try{
-   await dial(e);await waitOffer(a);probe.ok=true;
+   await dial(e);await waitOffer(a,e);probe.ok=true;
   } catch(error) {probe.reason=error.message.split('\n')[0];}
   finally{await cleanup(a).catch(()=>{});await fs.appendFile(path.replace(/\.json$/, '.probes.jsonl'),JSON.stringify(probe)+'\n');}
   if(!probe.ok)throw Error(probe.reason);
@@ -442,13 +460,13 @@ try {
  }
  const deviceReject=async(a,t)=>{
   const client=e;
-  await dial(client);await waitOffer(a);await command('cmd reject');
+  await dial(client);await waitOffer(a,client);await command('cmd reject');
   const response=await until(()=>client.history.find(m=>m.dir==='in'&&m.type==='reject'&&m.t>=t),'网页未收到设备拒接结果',9000);
   assert(!(await since(a)).some(l=>dtlsOk.test(l)),'拒接仍建立了媒体');
   return {rejectReason:response.reason||null};
  };
  const cancelIncoming=async(a)=>{
-  await dial(e);await waitOffer(a);await click(e,'btnHangup');
+  await dial(e);await waitOffer(a,e);await click(e,'btnHangup');
   await until(async()=> (await since(a)).some(l=>/Received bye|reason=remote_bye|远端挂断收尾完成/.test(l)),'设备未收到来电取消',7000);
   assert(!(await since(a)).some(l=>dtlsOk.test(l)),'取消仍建立了媒体');
   return {canceled:true};

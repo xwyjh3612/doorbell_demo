@@ -19,3 +19,33 @@ export function findMediaClose(lines) {
 export function findCrossedStop(lines) {
   return lines.find(line => crossedStop.test(line));
 }
+
+export function offerOrigin(sdp) {
+  const origin = typeof sdp === 'string' && /^o=\S+ (\d+ \d+) /m.exec(sdp);
+  return origin ? origin[1] : undefined;
+}
+
+// The device logs the MQTT message before handling it. Identify the cached
+// offer by its SDP origin rather than accepting a ring from an earlier dial.
+export function findCachedOffer(lines, expected) {
+  if (!expected) return;
+  let matching = false, cached, ringing = false;
+  for (const line of lines) {
+    const start = line.indexOf('MQTT SUB [');
+    if (start >= 0) {
+      const payload = line.indexOf(']: ', start);
+      if (payload < 0) continue;
+      let message;
+      try { message = JSON.parse(line.slice(payload + 3)); } catch { continue; }
+      if (message?.type === 'offer' || message?.type === 'bye') {
+        matching = message.type === 'offer' && offerOrigin(message.data) === expected;
+        cached = undefined;
+        ringing = false;
+      }
+    } else if (matching) {
+      if (/Offer cached, waiting for user/.test(line)) cached = line;
+      if (/-> incoming, reason=remote_offer\b/.test(line)) ringing = true;
+    }
+  }
+  if (ringing) return cached;
+}
