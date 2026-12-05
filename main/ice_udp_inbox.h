@@ -64,24 +64,49 @@ public:
     }
 
     static uint16_t peer_stun_type(std::string_view bytes) {
+        return stun_type(turn_data(bytes));
+    }
+
+    // Keep DTLS handshake flights away from the latest-only RTP mailbox.
+    // These records may be direct, or carried in TURN Data/ChannelData.
+    static bool is_dtls_control(std::string_view bytes) {
+        if (stun_type(bytes) == 0x0017 ||
+            (bytes.size() >= 4 && (uint8_t(bytes[0]) & 0xc0) == 0x40)) {
+            bytes = turn_data(bytes);
+        }
+        if (bytes.empty()) return false;
+        do {
+            constexpr size_t header = 13;
+            if (bytes.size() < header || uint8_t(bytes[0]) < 20 || uint8_t(bytes[0]) > 22 ||
+                uint8_t(bytes[1]) != 0xfe || (uint8_t(bytes[2]) != 0xfd && uint8_t(bytes[2]) != 0xff)) return false;
+            const size_t record = header + u16(bytes, 11);
+            if (record > bytes.size()) return false;
+            bytes.remove_prefix(record);
+        } while (!bytes.empty());
+        return true;
+    }
+
+private:
+    static std::string_view turn_data(std::string_view bytes) {
         if (stun_type(bytes) == 0x0017) { // TURN Data Indication wraps a peer packet.
             for (size_t at = 20; at + 4 <= bytes.size();) {
                 const auto attr = u16(bytes, at), n = u16(bytes, at + 2);
                 const size_t next = at + 4 + ((n + 3u) & ~3u);
-                if (next > bytes.size()) return 0;
-                if (attr == 0x0013) return stun_type(bytes.substr(at + 4, n));
+                if (next > bytes.size()) return {};
+                if (attr == 0x0013) return bytes.substr(at + 4, n);
                 at = next;
             }
-            return 0;
+            return {};
         }
         if (bytes.size() >= 4 && (uint8_t(bytes[0]) & 0xc0) == 0x40) {
             const size_t n = u16(bytes, 2);
             if (bytes.size() == 4 + n || bytes.size() == 4 + ((n + 3) & ~size_t(3)))
-                return stun_type(bytes.substr(4, n));
+                return bytes.substr(4, n);
         }
-        return 0;
+        return {};
     }
 
+public:
     // The modem dispatch thread is the sole writer and the WebRTC task the
     // sole reader. No waiting or heap work while holding a shared lock.
     bool enqueue(const std::string& packet) {

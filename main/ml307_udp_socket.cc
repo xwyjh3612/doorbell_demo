@@ -34,6 +34,10 @@ EventGroupHandle_t udp_event = NULL;
 struct UdpConnection {
     LatestUdpPacket latest_packet;
     IceUdpInbox ice_packets;
+#ifdef VOICE_USB_MEDIA_RNDIS
+    IceUdpInbox dtls_packets;
+    std::atomic<unsigned> dtls_drops{0};
+#endif
     IceChannelBindGate channel_bind;
     std::atomic<unsigned> ice_drops{0};
     unsigned oversized_rx = 0;
@@ -118,6 +122,10 @@ public:
                 if (!c->ice_packets.enqueue(data)) {
                     c->ice_drops.fetch_add(1, std::memory_order_relaxed);
                 }
+#ifdef VOICE_USB_MEDIA_RNDIS
+            } else if (IceUdpInbox::is_dtls_control(data)) {
+                if (!c->dtls_packets.enqueue(data)) c->dtls_drops.fetch_add(1, std::memory_order_relaxed);
+#endif
             } else {
                 c->latest_packet.publish(data); // 语音仍然只留最新包
             }
@@ -174,6 +182,9 @@ public:
                     ready = true;
                 }
             }
+#ifdef VOICE_USB_MEDIA_RNDIS
+            if (!ready) ready = c->dtls_packets.take(packet);
+#endif
             if (ready || c->latest_packet.take(packet)) {
                 const auto payload = IceUdpInbox::for_peer(packet, len);
                 if (payload.empty()) {
@@ -220,6 +231,10 @@ public:
         for (auto &kv : conns) {
             const unsigned drops = kv.second->ice_drops.load(std::memory_order_relaxed);
             if (drops) ESP_LOGW(TAG, "ICE 控制包接收队列满: %u", drops);
+#ifdef VOICE_USB_MEDIA_RNDIS
+            const unsigned dtls_drops = kv.second->dtls_drops.load(std::memory_order_relaxed);
+            if (dtls_drops) ESP_LOGW(TAG, "DTLS 控制包接收队列满: %u", dtls_drops);
+#endif
             if (kv.second->udp) {
                 kv.second->udp->Disconnect();
             }

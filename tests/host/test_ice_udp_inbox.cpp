@@ -74,6 +74,20 @@ int main() {
     assert(IceUdpInbox::for_peer(wrapped, 1400).empty());
     assert(IceUdpInbox::for_peer(wrapped.substr(0, wrapped.size() - 1), 16717).empty());
     auto on_channel = bytes({0x40, 1, 5, 121}) + hello;
+    assert(IceUdpInbox::is_dtls_control(hello));
+    assert(IceUdpInbox::is_dtls_control(wrapped));
+    assert(IceUdpInbox::is_dtls_control(on_channel));
+    assert(!IceUdpInbox::is_dtls_control(wrapped.substr(0, wrapped.size() - 1)));
+    assert(!IceUdpInbox::is_dtls_control(turn_audio));
+    IceUdpInbox handshake;
+    for (const auto& packet : {wrapped, rtp_old, on_channel, turn_audio}) {
+        if (IceUdpInbox::is_dtls_control(packet)) assert(handshake.enqueue(packet));
+        else media.publish(packet);
+    }
+    assert(handshake.take(result) && result == wrapped);
+    assert(handshake.take(result) && result == on_channel);
+    assert(media.take(result) && result == turn_audio);
+    assert(!media.take(result) && !handshake.take(result));
     assert(IceUdpInbox::for_peer(on_channel, 16717) == hello);
     assert(IceUdpInbox::for_peer(on_channel, 1400).empty());
     assert(IceUdpInbox::for_peer(hello, 16717) == hello);
