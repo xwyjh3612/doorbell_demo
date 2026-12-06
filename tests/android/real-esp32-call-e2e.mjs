@@ -57,8 +57,16 @@ const save = async () => { if (reportPath) await writeState(reportPath, report);
 const stopping = () => stopFile && existsSync(stopFile);
 const checkStop = () => { if (stopping()) throw Error('测试维护暂停'); };
 const begin = async name => { checkStop(); report.current = {name: 'App · ' + name, start: new Date().toISOString()}; await save(); };
-const finish = async () => {
-  report.rounds.push({...report.current, endedAt: new Date().toISOString(), pass:true});
+const finish = async reason => {
+  const current = report.current;
+  const endedAt = new Date();
+  if (reason && current.deviceTimes?.connected) {
+    const startedAt = Date.parse(current.start);
+    const logcat = await adb('logcat', '-d', '-T', (startedAt/1000).toFixed(3), '-v', 'epoch', '-s', 'VoiceIntercom:I').catch(() => '');
+    const states = appMediaStates(logcat, startedAt, endedAt.getTime());
+    if (states.length) current.appMediaStates = states;
+  }
+  report.rounds.push({...current, endedAt: endedAt.toISOString(), pass: !reason, ...(reason ? {reason} : {})});
   delete report.current;
   await save();
 };
@@ -175,7 +183,7 @@ const connected = async (name, after, seconds) => {
     const remain = left();
     if(remain>0) await pause(Math.min(800,remain));
   }
-  if (recovery) throw recovery.finish(Date.now() - started, 'window-ended');
+  if (recovery) return recovery.finish(Date.now() - started, 'window-ended').message;
   if (samples.size < Math.floor(seconds / 4)) throw Error('Insufficient bidirectional audio samples for ' + name);
   report.current.holdMs = Date.now() - started;
   await waitUi('通话中');
@@ -183,6 +191,21 @@ const connected = async (name, after, seconds) => {
   results.push({ scenario: name, connected: true, observedSeconds: seconds, audioSamples: [...samples.values()] });
   console.log('PASS', name, seconds + 's', samples.size + ' audio samples');
 };
+
+async function finishMediaCall(failure, hangup) {
+  if (failure) {
+    // A completed recovery observation is a failed case. Continue the suite
+    // only once the board and App have both returned to idle.
+    await finish(failure);
+    const after = await anchor();
+    await command('cmd close');
+    await waitLog(/PeerConnectionState: 1\b|当前已经空闲/, after);
+    await waitUi('待机');
+  } else {
+    await hangup();
+    await finish();
+  }
+}
 
 try {
   if (process.env.VOICE_TEST_AVD) {
@@ -214,16 +237,8 @@ try {
 } catch (error) {
   report.phase = stopping() ? 'stopped' : 'interrupted';
   if (!stopping()) {
-    if (report.current) {
-      const endedAt = new Date();
-      if (report.current.deviceTimes?.connected) {
-        const startedAt = Date.parse(report.current.start);
-        const logcat = await adb('logcat', '-d', '-T', (startedAt/1000).toFixed(3), '-v', 'epoch', '-s', 'VoiceIntercom:I').catch(() => '');
-        const states = appMediaStates(logcat, startedAt, endedAt.getTime());
-        if (states.length) report.current.appMediaStates = states;
-      }
-      report.rounds.push({...report.current, endedAt: endedAt.toISOString(), pass:false, reason: report.current.recovery?.reason ?? error.message});
-    } else report.interruption = error.message;
+    if (report.current) await finish(report.current.recovery?.reason ?? (error.message || String(error)));
+    else report.interruption = error.message;
   }
   await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed: false, device, startedAt, error: error.message, results }, null, 2));
   await image('failure').catch(() => {});
@@ -240,21 +255,21 @@ async function runCalls(appVersion, androidApi) {
   await begin(`设备呼出，通话 ${durationFor('device')} 秒`);
   let after = await anchor();
   await command('cmd ring'); await waitUi('设备来电'); await click('接听来电');
-  await connected('esp32-calls-app', after, durationFor('device'));
-  const hangupAfter = await anchor();
-  await click('挂断通话'); await waitUi('待机');
-  await waitLog(/Received bye, closing connection/, hangupAfter);
-  results.push({ scenario: 'app-hangup-received-by-esp32', passed: true });
-  await finish();
+  await finishMediaCall(await connected('esp32-calls-app', after, durationFor('device')), async () => {
+    const hangupAfter = await anchor();
+    await click('挂断通话'); await waitUi('待机');
+    await waitLog(/Received bye, closing connection/, hangupAfter);
+    results.push({ scenario: 'app-hangup-received-by-esp32', passed: true });
+  });
   await pause(1500);
 
   await begin(`App 呼出，通话 ${durationFor('app')} 秒`);
   after = await anchor();
   await click('呼叫设备'); await waitLog(/Offer cached, waiting for user/, after); await command('cmd answer');
-  await connected('app-calls-esp32', after, durationFor('app'));
-  await command('cmd close'); await waitUi('待机');
-  results.push({ scenario: 'esp32-hangup-received-by-app', passed: true });
-  await finish();
+  await finishMediaCall(await connected('app-calls-esp32', after, durationFor('app')), async () => {
+    await command('cmd close'); await waitUi('待机');
+    results.push({ scenario: 'esp32-hangup-received-by-app', passed: true });
+  });
   await pause(1500);
 
   if (browserModule) {
@@ -406,8 +421,12 @@ async function runCalls(appVersion, androidApi) {
     await finish();
   }
 
-  await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed: true, device, startedAt, completedAt: new Date().toISOString(),
-    appVersion, androidApi, transport: '实机 ESP32-S3，公网信令和 TURN', results }, null, 2));
+  const failures = report.rounds.filter(round => !round.pass).map(({name, reason}) => ({name, reason}));
+  const passed = failures.length === 0;
+  await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed, device, startedAt, completedAt: new Date().toISOString(),
+    appVersion, androidApi, transport: '实机 ESP32-S3，公网信令和 TURN', results, failures,
+    ...(passed ? {} : {error: failures[0].reason}) }, null, 2));
   report.phase = 'complete';
-  console.log('ALL REAL ESP32 CALL FLOW CHECKS PASSED');
+  if (!passed) process.exitCode = 1;
+  console.log(passed ? 'ALL REAL ESP32 CALL FLOW CHECKS PASSED' : 'REAL ESP32 CALL FLOW CHECKS COMPLETED WITH FAILURES');
 }
