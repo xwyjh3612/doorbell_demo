@@ -4,7 +4,7 @@ import {existsSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {createSocket} from 'node:dgram';
 import {DeviceReceiveTrend} from './rtp-trend.mjs';
-import {MediaRecovery,RECOVERY_WINDOW_MS,deviceReceiveRate} from './media-recovery.mjs';
+import {MediaRecovery,RECOVERY_WINDOW_MS,deviceReceiveRate,edgeJitterBuffer} from './media-recovery.mjs';
 import {bounded,recoverPage} from './browser-health.mjs';
 import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
@@ -239,7 +239,9 @@ async function steadyCall(c,a){
      local:rows.find(r=>r.id===pair.localCandidateId)?.candidateType,remote:rows.find(r=>r.id===pair.remoteCandidateId)?.candidateType},
     remoteRtcp:rows.filter(r=>r.type==='remote-inbound-rtp').map(r=>({id:r.id,lost:r.packetsLost,jitter:r.jitter,rtt:r.roundTripTime})),
     rx:rows.filter(r=>r.type==='inbound-rtp'&&Number.isFinite(r.packetsReceived)).map(r=>({id:r.id,n:r.packetsReceived,bytes:r.bytesReceived,t:r.timestamp,
-     lost:r.packetsLost,discarded:r.packetsDiscarded,jitter:r.jitter,buffer:r.jitterBufferDelay,emitted:r.jitterBufferEmittedCount,concealed:r.concealedSamples})),
+     lost:r.packetsLost,discarded:r.packetsDiscarded,jitter:r.jitter,buffer:r.jitterBufferDelay,
+     bufferTarget:r.jitterBufferTargetDelay,bufferMinimum:r.jitterBufferMinimumDelay,emitted:r.jitterBufferEmittedCount,
+     concealed:r.concealedSamples,accelerated:r.removedSamplesForAcceleration,decelerated:r.insertedSamplesForDeceleration})),
     tx:rows.filter(r=>r.type==='outbound-rtp'&&Number.isFinite(r.packetsSent)).map(r=>({id:r.id,n:r.packetsSent,bytes:r.bytesSent,t:r.timestamp}))};
   })]);
   const lines=serialRead.status==='fulfilled'?serialRead.value:[];
@@ -264,11 +266,7 @@ async function steadyCall(c,a){
    const advance=(current,before)=>current.some(r=>{const old=before?.find(x=>x.id===r.id);return r.n>(old?.n??0);});
    if(advance(point.rx,previous?.rx))lastRx=elapsed;
    if(advance(point.tx,previous?.tx))lastTx=elapsed;
-   const intervals=point.rx.flatMap(r=>{
-    const old=previous?.rx.find(x=>x.id===r.id);
-    return old&&r.emitted>old.emitted&&r.buffer>=old.buffer ? [1000*(r.buffer-old.buffer)/(r.emitted-old.emitted)] : [];
-   });
-   if(intervals.length)point.browserBufferMs=Math.round(Math.max(...intervals));
+   Object.assign(point,edgeJitterBuffer(point.rx,previous?.rx));
    if(previous && elapsed>previous.atMs){
     const matched=point.rx.map(r=>[r,previous.rx.find(o=>o.id===r.id)]).filter(([r,o])=>o&&r.n>=o.n);
     if(matched.length)point.edgeRxPps=1000*matched.reduce((n,[r,o])=>n+r.n-o.n,0)/(elapsed-previous.atMs);

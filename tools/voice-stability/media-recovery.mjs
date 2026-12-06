@@ -5,6 +5,28 @@ const FINAL_WINDOW_MS = 30000;
 // Allow for an occasional polling delay while requiring continuous evidence.
 const MAX_SAMPLE_GAP_MS = 5000;
 
+const bufferCounters = [
+  ['buffer', 'browserBufferMs'],
+  ['bufferTarget', 'browserBufferTargetMs'],
+  ['bufferMinimum', 'browserBufferMinimumMs'],
+];
+
+export function edgeJitterBuffer(current, previous) {
+  const result = {};
+  for (const row of current) {
+    const old = previous?.find(p => p.id === row.id);
+    const emitted = row.emitted - old?.emitted;
+    if (!(emitted > 0)) continue;
+    for (const [counter, field] of bufferCounters) {
+      const delta = row[counter] - old[counter];
+      if (Number.isFinite(delta) && delta >= 0) {
+        result[field] = Math.max(result[field] ?? 0, Math.round(1000 * delta / emitted));
+      }
+    }
+  }
+  return result;
+}
+
 // Measures are relative to the failure decision, not the onset of the glitch.
 export class MediaRecovery {
   constructor(reason, failedAtMs, side) {

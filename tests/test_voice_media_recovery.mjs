@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {MediaRecovery,RECOVERY_WINDOW_MS,deviceReceiveRate} from '../tools/voice-stability/media-recovery.mjs';
+import {MediaRecovery,RECOVERY_WINDOW_MS,deviceReceiveRate,edgeJitterBuffer} from '../tools/voice-stability/media-recovery.mjs';
+
+test('a playout backlog can outlast both the target delay and the network minimum', () => {
+  const before = [{id:'audio',emitted:96000,buffer:2880,bufferTarget:1920,bufferMinimum:1920}];
+  assert.deepEqual(edgeJitterBuffer([
+    {id:'audio',emitted:144000,buffer:98784,bufferTarget:2880,bufferMinimum:2880},
+    {id:'replaced',emitted:48000,buffer:480000},
+  ],before),{browserBufferMs:1998,browserBufferTargetMs:20,browserBufferMinimumMs:20});
+  assert.deepEqual(edgeJitterBuffer([{id:'audio',emitted:144000,buffer:7680}],before),{browserBufferMs:100});
+  assert.deepEqual(edgeJitterBuffer([{id:'audio',emitted:96000,buffer:2880}],before),{});
+});
 
 test('a burst and a single normal sample do not count as stable recovery', () => {
   const recovery = new MediaRecovery('delay threshold', 10000, 'edge');
