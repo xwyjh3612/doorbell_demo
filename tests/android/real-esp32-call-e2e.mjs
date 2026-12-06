@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import { writeState } from './state-file.mjs';
 import { appUiTimeout, readAppUi } from './app-ui.mjs';
 import { DeviceReceiveTrend } from '../../tools/voice-stability/rtp-trend.mjs';
+import { MediaRecovery, RECOVERY_WINDOW_MS, deviceReceiveRate } from '../../tools/voice-stability/media-recovery.mjs';
 import { appMediaStates } from './app-media-evidence.mjs';
 
 const args = process.argv.slice(2);
@@ -50,6 +51,7 @@ if (reportPath && process.env.VOICE_TEST_AVD) {
 await fs.mkdir(output, { recursive: true });
 const results = [], startedAt = new Date().toISOString();
 const report = {client: 'android', phase: 'running', started: startedAt, rounds: []};
+report.longMediaRecoveryWindowMs = RECOVERY_WINDOW_MS;
 if (process.env.VOICE_TEST_FIRMWARE) report.firmwareSha256 = process.env.VOICE_TEST_FIRMWARE;
 const save = async () => { if (reportPath) await writeState(reportPath, report); };
 const stopping = () => stopFile && existsSync(stopFile);
@@ -121,9 +123,17 @@ const connected = async (name, after, seconds) => {
   report.current.deviceTimes = {connected: connection.split(' ', 1)[0]};
   const samples = new Map(), started = Date.now(), deadline = started + seconds * 1000;
   const trend = new DeviceReceiveTrend();
-  let lastMedia = started, cursor = after, lastSave = 0, growing = 0;
+  let lastMedia = started, cursor = after, lastSave = 0, growing = 0, recovery, previousAudio;
   report.current.samples = [];
-  while (Date.now() < deadline) {
+  const failMedia = (reason, atMs) => {
+    if (recovery) return;
+    if (seconds < 1800) throw Error(reason);
+    recovery = new MediaRecovery(reason, atMs, 'device');
+    report.current.recovery = recovery.summary;
+    console.log(`FAIL detected, observing recovery for 30s: ${reason}`);
+  };
+  const left = () => recovery ? RECOVERY_WINDOW_MS - (Date.now() - started - recovery.summary.failedAtMs) : deadline - Date.now();
+  while (left() > 0) {
     checkStop();
     for (const line of await logs()) {
       if (line <= cursor) continue;
@@ -132,26 +142,36 @@ const connected = async (name, after, seconds) => {
       const failure = /Guru Meditation|PANIC|PeerConnectionState: [18](?!\d)|reason=webrtc_connect_failed|Ringbuffer.*full/.exec(line);
       if (failure) {
         report.current.deviceFailure = {at:line.slice(0,26), event:failure[0].slice(0,96)};
+        if (recovery) throw recovery.finish(Date.now() - started, 'call-ended');
         throw Error('ESP32 failed during ' + name);
       }
       const match = line.match(audioPattern);
       if (match) {
         const values = match.slice(1).map(Number);
+        const atMs = Date.now() - started;
+        const deviceRxPps = deviceReceiveRate(line, previousAudio);
+        previousAudio = line;
+        let deviceDelayGrowthMs;
         if (values[1] > 0 && values[2] > 0 && values[4] > 0 && values[5] > 0) {
           lastMedia = Date.now();
           samples.set(line.slice(0, 26), {timestamp: line.slice(0, 26), sentPackets: values[1],
             sentBytes: values[2], receivedPackets: values[4], receivedBytes: values[5]});
-          const deviceDelayGrowthMs = trend.observe(line);
-          report.current.samples.push({atMs: Date.now() - started, tx: [{n: values[1]}], rx: [{n: values[4]}], deviceDelayGrowthMs});
+          deviceDelayGrowthMs = trend.observe(line);
           growing = deviceDelayGrowthMs >= 1000 ? growing + 1 : 0;
-          if (growing >= 5) throw Error('ESP32 接收 App 音频的媒体时间持续落后 1 秒');
+          if (growing >= 5) failMedia('ESP32 接收 App 音频的媒体时间持续落后 1 秒', atMs);
         }
+        if (recovery || (values[1] > 0 && values[2] > 0 && values[4] > 0 && values[5] > 0)) {
+          report.current.samples.push({atMs, tx: [{n: values[1]}], rx: [{n: values[4]}], deviceDelayGrowthMs, deviceRxPps});
+        }
+        if(recovery) recovery.observe(atMs, deviceRxPps, deviceDelayGrowthMs);
       }
     }
-    if (Date.now() - lastMedia >= 20000) throw Error('App 通话期间 ESP32 连续 20 秒未记录双向音频');
-    if (Date.now() - lastSave >= 4000) { lastSave = Date.now(); await save(); }
-    await pause(800);
+    if (Date.now() - lastMedia >= 20000) failMedia('App 通话期间 ESP32 连续 20 秒未记录双向音频', Date.now() - started);
+    if (recovery || Date.now() - lastSave >= 4000) { lastSave = Date.now(); await save(); }
+    const remain = left();
+    if(remain>0) await pause(Math.min(800,remain));
   }
+  if (recovery) throw recovery.finish(Date.now() - started, 'window-ended');
   if (samples.size < Math.floor(seconds / 4)) throw Error('Insufficient bidirectional audio samples for ' + name);
   report.current.holdMs = Date.now() - started;
   await waitUi('通话中');
@@ -198,7 +218,7 @@ try {
         const states = appMediaStates(logcat, startedAt, endedAt.getTime());
         if (states.length) report.current.appMediaStates = states;
       }
-      report.rounds.push({...report.current, endedAt: endedAt.toISOString(), pass:false, reason: error.message});
+      report.rounds.push({...report.current, endedAt: endedAt.toISOString(), pass:false, reason: report.current.recovery?.reason ?? error.message});
     } else report.interruption = error.message;
   }
   await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed: false, device, startedAt, error: error.message, results }, null, 2));

@@ -21,6 +21,8 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 4G USB 压测使用独立目录，例如 `--state-dir build/voice-stability-usb-48h --transport usb --hours 48`。本地状态页用相同路径启动：`server.py --stability-dir build/voice-stability-usb-48h`。先从串口确认 RNDIS 已拿到 IP 且模组数据拨号成功；通话时以 `WebRTC media transport: USB RNDIS` 日志确认媒体路径。MQTT 信令仍走 AT。
 
+半小时长测达到收包停滞或延迟失败阈值后，保留原失败判定，最多再观察 30 秒。报告的 `recovery` 分别记录接收包速率和延迟指标恢复的时间（从判定失败起算，连续两次采样达标）。Edge 用收音缓冲，设备用相对通话时钟的媒体时间差，恢复线为 250 毫秒。`null` 表示窗口内未确认恢复；通话自行结束或维护停止时，观察会提前退出。
+
 修复验收用 `python tools/voice-stability/verify_usb_regressions.py` 查看。只计当前固件哈希的记录：App 和 Edge 各方向的长通话分别连续通过三批，每通至少 30 分钟；App 呼出握手、三端呼入、设备呼出抢接和交叉后重拨分别连续通过十批。同批重复只计一次，复现失败后该场景从零开始。旧报告没有固件哈希的留作排查证据，不计入新版本验收。
 
 通知入队失败可在 `build/voice-stability/queue.log` 查看原因。如果 Codex CLI 因本地 daemon 已运行而拒绝嵌入式连接，监督程序会用 `--remote unix://` 重试一次。超时或其他结果不明的失败不会自动重发，以免产生重复会话消息。

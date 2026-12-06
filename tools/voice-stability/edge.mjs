@@ -4,6 +4,7 @@ import {existsSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {createSocket} from 'node:dgram';
 import {DeviceReceiveTrend} from './rtp-trend.mjs';
+import {MediaRecovery,RECOVERY_WINDOW_MS,deviceReceiveRate} from './media-recovery.mjs';
 import {bounded,recoverPage} from './browser-health.mjs';
 import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
@@ -14,6 +15,7 @@ const bridge='http://127.0.0.1:18892';
 let steadyMs=Number(process.env.VOICE_TEST_STEADY_MS || 0);
 assert(Number.isInteger(steadyMs) && (steadyMs === 0 || steadyMs >= 30000),'Invalid steady-call duration');
 const report={started:new Date().toISOString(),minRounds:Number(process.env.VOICE_TEST_ROUNDS||12),targetMinutes:Number(process.env.VOICE_TEST_MINUTES||0),...(steadyMs?{steadyMs}:{}),phase:'starting',rounds:[]};
+report.longMediaRecoveryWindowMs=RECOVERY_WINDOW_MS;
 const path=process.env.VOICE_TEST_REPORT || 'build/wifi-overnight-20261201/report.json';
 const stopFile=process.env.VOICE_TEST_STOP_FILE;
 const oneLong=process.env.VOICE_TEST_LONG_DIRECTION;
@@ -211,9 +213,13 @@ async function steadyCall(c,a){
  const turnEvents=report.current.turnEvents=[];
  const deviceReceiveTrend=new DeviceReceiveTrend();
  let lastSerial=a, previous, lastRx=0, lastTx=0, lastDevice=0;
- let lastBrowser=0, lastStats=0, highDelay=0, growingDeviceDelay=0;
+ let lastBrowser=0, lastStats=0, highDelay=0, growingDeviceDelay=0, recovery, previousDevice;
  for(;;){
   const elapsed=Date.now()-started;
+  const recoveryLeft=recovery ? RECOVERY_WINDOW_MS-(elapsed-recovery.summary.failedAtMs) : null;
+  if(recovery && (recoveryLeft<0 || (stopFile&&existsSync(stopFile)))){
+   throw recovery.finish(elapsed,recoveryLeft<0?'window-ended':'stopped');
+  }
   const [serialRead, browserRead]=await Promise.allSettled([since(lastSerial),evalPage(c,async()=>{
    const pageState={visibility:document.visibilityState,discarded:document.wasDiscarded===true,events:window.__voiceLifecycle?.slice(-10)};
    const peer=pc;
@@ -236,6 +242,12 @@ async function steadyCall(c,a){
   for(const line of lines)if(turnChannelEvent.test(line)&&turnEvents.length<48)turnEvents.push(line);
   const point=browserRead.status==='fulfilled'?browserRead.value:{error:String(browserRead.reason).split('\n')[0]};
   const lastMedia=lines.findLast(l=>audio.test(l));
+  let deviceRxPps;
+  for(const line of lines){
+   if(!/webrtc: Send A:/.test(line))continue;
+   deviceRxPps=deviceReceiveRate(line,previousDevice);
+   previousDevice=line;
+  }
   const usbRx=lines.findLast(l=>l.includes('USB_RX_DIAG '));
   const cellChanges=lines.filter(l=>l.includes('USB_CELL_DIAG '));
   if(lastMedia)lastDevice=elapsed;
@@ -253,16 +265,46 @@ async function steadyCall(c,a){
     return old&&r.emitted>old.emitted&&r.buffer>=old.buffer ? [1000*(r.buffer-old.buffer)/(r.emitted-old.emitted)] : [];
    });
    if(intervals.length)point.browserBufferMs=Math.round(Math.max(...intervals));
+   if(previous && elapsed>previous.atMs){
+    const matched=point.rx.map(r=>[r,previous.rx.find(o=>o.id===r.id)]).filter(([r,o])=>o&&r.n>=o.n);
+    if(matched.length)point.edgeRxPps=1000*matched.reduce((n,[r,o])=>n+r.n-o.n,0)/(elapsed-previous.atMs);
+   }
    highDelay=point.browserBufferMs>=1000 ? highDelay+1 : 0;
+   point.atMs=elapsed;
    previous=point;
   }
   const fatal=lines.find(l=>/PeerConnectionState: [18](?!\d)|Guru Meditation|Interrupt wdt timeout|网络状态: 已断开/.test(l));
   samples.push({atMs:elapsed,...point,deviceRtp:lastMedia||null,deviceAgeMs:elapsed-lastDevice,
    browserAgeMs:elapsed-lastBrowser,statsAgeMs:elapsed-lastStats,rxAgeMs:elapsed-lastRx,txAgeMs:elapsed-lastTx,
-   ...(usbRx?{usbRx}:{}),...(cellChanges.length?{cellChanges}:{}),
+   ...(usbRx?{usbRx}:{}),...(cellChanges.length?{cellChanges}:{}),...(deviceRxPps!==undefined?{deviceRxPps}:{}),
    ...(fatal?{deviceFailure:fatal}:{}),...(serialRead.status==='rejected'?{serialError:String(serialRead.reason).split('\n')[0]}:{})});
+  if(fatal || (recovery && ['none','closed','failed','replaced'].includes(point.state))){
+   await save();
+   if(recovery)throw recovery.finish(elapsed,'call-ended');
+   throw Error('长通话期间 ESP32 媒体断开或重启');
+  }
+  if(!recovery && steadyMs>=1800000 && elapsed-lastBrowser<20000 && elapsed-lastStats<20000 && elapsed-lastDevice<20000){
+   const fault = elapsed-lastRx>=20000
+    ? ['Edge 接收 RTP 连续 20 秒未增长','edge']
+    : elapsed-lastTx>=20000 ? null
+    : highDelay>=3 ? ['Edge 接收音频的缓冲延迟连续三次达到 1 秒','edge']
+    : growingDeviceDelay>=3 ? ['ESP32 接收的媒体时间连续三次比通话时钟落后 1 秒','device'] : null;
+   if(fault){
+    recovery=new MediaRecovery(fault[0],elapsed,fault[1]);
+    report.current.recovery=recovery.summary;
+    console.log(`FAIL detected, observing recovery for 30s: ${fault[0]}`);
+   }
+  }
+  if(recovery){
+   if(recovery.summary.side==='edge')recovery.observe(elapsed,point.edgeRxPps,point.browserBufferMs);
+   else recovery.observe(elapsed,deviceRxPps,point.deviceDelayGrowthMs);
+   await save();
+   const left=RECOVERY_WINDOW_MS-(Date.now()-started-recovery.summary.failedAtMs);
+   if(left<=0)throw recovery.finish(Date.now()-started,'window-ended');
+   await sleep(Math.min(2000,left));
+   continue;
+  }
   await save();
-  if(fatal)throw Error('长通话期间 ESP32 媒体断开或重启');
   assert(elapsed-lastBrowser<20000,'Edge 媒体连接连续 20 秒未恢复');
   assert(elapsed-lastStats<20000,'Edge 连续 20 秒没有可用 RTP 统计');
   assert(elapsed-lastDevice<20000,'ESP32 连续 20 秒未记录双向音频');
@@ -309,9 +351,10 @@ async function run(name,fn){
  await save();
  let result={name,start:new Date(t).toISOString()};
  try{Object.assign(result,await fn(a,t));result.pass=true;}
- catch(error){result.pass=false;result.reason=error.message;if(report.current.samples)result.samples=report.current.samples;if(report.current.rtpDiagnostic)result.rtpDiagnostic=report.current.rtpDiagnostic;result.beforeCleanup=await Promise.all(clients.map(async c=>({name:c.name,...await state(c).catch(()=>({pageUnavailable:true})),stats:await peerStats(c).catch(()=>null)})));await cleanup(a).catch(e=>result.cleanupError=e.message);}
+ catch(error){result.pass=false;result.reason=report.current.recovery?.reason??error.message;if(report.current.samples)result.samples=report.current.samples;if(report.current.rtpDiagnostic)result.rtpDiagnostic=report.current.rtpDiagnostic;result.beforeCleanup=await Promise.all(clients.map(async c=>({name:c.name,...await state(c).catch(()=>({pageUnavailable:true})),stats:await peerStats(c).catch(()=>null)})));await cleanup(a).catch(e=>result.cleanupError=e.message);}
  if(report.current.mediaSetup)result.mediaSetup=report.current.mediaSetup;
  if(report.current.turnEvents)result.turnEvents=report.current.turnEvents;
+ if(report.current.recovery)result.recovery=report.current.recovery;
  result.durationMs=Date.now()-t;
  const lines=await since(a);
  const match=report.current.offerMatch;
