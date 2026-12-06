@@ -130,7 +130,7 @@ const connected = async (name, after, seconds) => {
     if (seconds < 1800) throw Error(reason);
     recovery = new MediaRecovery(reason, atMs, 'device');
     report.current.recovery = recovery.summary;
-    console.log(`FAIL detected, observing recovery for 30s: ${reason}`);
+    console.log(`FAIL detected, observing recovery for ${RECOVERY_WINDOW_MS/1000}s: ${reason}`);
   };
   const left = () => recovery ? RECOVERY_WINDOW_MS - (Date.now() - started - recovery.summary.failedAtMs) : deadline - Date.now();
   while (left() > 0) {
@@ -167,7 +167,11 @@ const connected = async (name, after, seconds) => {
       }
     }
     if (Date.now() - lastMedia >= 20000) failMedia('App 通话期间 ESP32 连续 20 秒未记录双向音频', Date.now() - started);
-    if (recovery || Date.now() - lastSave >= 4000) { lastSave = Date.now(); await save(); }
+    if (Date.now() - lastSave >= (recovery ? 2000 : 4000) ||
+        (recovery && lastSave < started + recovery.summary.failedAtMs)) {
+      lastSave = Date.now();
+      await save();
+    }
     const remain = left();
     if(remain>0) await pause(Math.min(800,remain));
   }

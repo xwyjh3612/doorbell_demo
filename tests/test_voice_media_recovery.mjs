@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {MediaRecovery,deviceReceiveRate} from '../tools/voice-stability/media-recovery.mjs';
+import {MediaRecovery,RECOVERY_WINDOW_MS,deviceReceiveRate} from '../tools/voice-stability/media-recovery.mjs';
 
 test('a burst and a single normal sample do not count as stable recovery', () => {
   const recovery = new MediaRecovery('delay threshold', 10000, 'edge');
@@ -9,8 +9,9 @@ test('a burst and a single normal sample do not count as stable recovery', () =>
     recovery.observe(ms,pps,delay);
   assert.equal(recovery.summary.receiveRecoveredAfterMs,4000);
   assert.equal(recovery.summary.delayRecoveredAfterMs,12000);
-  assert.equal(recovery.finish(40200,'window-ended').message,'delay threshold');
-  assert.equal(recovery.summary.observedMs,30000);
+  assert.equal(recovery.finish(10000+RECOVERY_WINDOW_MS+200,'window-ended').message,'delay threshold');
+  assert.equal(recovery.summary.observedMs,300000);
+  assert.equal(recovery.summary.finalDelay.stableBelowOneSecond,false);
 });
 
 test('stale audio times and samples beyond the window do not confirm recovery', () => {
@@ -18,9 +19,32 @@ test('stale audio times and samples beyond the window do not confirm recovery', 
   const line=(t,n)=>`I (${t}) webrtc: Send A:20 [100:4800] Recv A:999 [${n}:40]`;
   assert.equal(deviceReceiveRate(line(4000,50),line(2000,0)),25);
   assert.equal(deviceReceiveRate(line(4200,50),line(4200,50)),undefined);
-  recovery.observe(38000,25,999);
-  recovery.observe(40001,25,80);
-  recovery.observe(42000,25,80);
+  recovery.observe(10000+RECOVERY_WINDOW_MS-2000,25,999);
+  recovery.observe(10000+RECOVERY_WINDOW_MS+1,25,80);
+  recovery.observe(10000+RECOVERY_WINDOW_MS+2000,25,80);
   assert.equal(recovery.summary.receiveRecoveredAfterMs,null);
   assert.equal(recovery.summary.delayRecoveredAfterMs,null);
+});
+
+test('five-minute summary distinguishes early recovery, a relapse, and the eventual settled delay', () => {
+  const recovery = new MediaRecovery('delay threshold', 10000, 'edge');
+  for(const [offset,delay] of [[0,2100],[8000,950],[10000,900],[42000,1700]])
+    recovery.observe(10000+offset,50,delay);
+  for(let offset=260000; offset<=298000; offset+=2000)
+    recovery.observe(10000+offset,50,offset===286000 ? 360 : 150);
+  recovery.finish(10000+RECOVERY_WINDOW_MS,'window-ended');
+  assert.equal(recovery.summary.subSecondRecoveredAfterMs,8000);
+  assert.equal(recovery.summary.subSecondRelapses,1);
+  assert.deepEqual(recovery.summary.finalDelay,{lastMs:150,lastSampleAgeMs:2000,peakMs:2100,
+    finalWindowMs:30000,samples:15,sampledSpanMs:28000,medianMs:150,p90Ms:150,maxMs:360,
+    consecutiveBelowOneSecondMs:38000,stableBelowOneSecond:true});
+});
+
+test('a gap in late samples breaks evidence of sustained recovery', () => {
+  const recovery = new MediaRecovery('delay threshold', 0, 'device');
+  for(let offset=262000; offset<=290000; offset+=2000)recovery.observe(offset,25,140);
+  recovery.observe(298000,25,140);
+  recovery.finish(RECOVERY_WINDOW_MS,'window-ended');
+  assert.equal(recovery.summary.finalDelay.lastMs,140);
+  assert.equal(recovery.summary.finalDelay.stableBelowOneSecond,false);
 });

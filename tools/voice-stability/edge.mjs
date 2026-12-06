@@ -292,7 +292,7 @@ async function steadyCall(c,a){
    if(fault){
     recovery=new MediaRecovery(fault[0],elapsed,fault[1]);
     report.current.recovery=recovery.summary;
-    console.log(`FAIL detected, observing recovery for 30s: ${fault[0]}`);
+    console.log(`FAIL detected, observing recovery for ${RECOVERY_WINDOW_MS/1000}s: ${fault[0]}`);
    }
   }
   if(recovery){
