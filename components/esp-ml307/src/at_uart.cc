@@ -5,7 +5,6 @@
 #include <esp_sleep.h>
 #include <esp_timer.h>
 #include <algorithm>
-#include <cctype>
 #include <cstring>
 #include <cstdlib>
 #include <cstdint>
@@ -238,23 +237,6 @@ bool AtUart::ParseResponse() {
         return true;
     }
 
-#if CONFIG_VOICE_TEMP_SMS_CONSOLE
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (sms_capture_) {
-            const bool header = end_pos >= 6 && rx_buffer_.compare(0, 6, "+CMGL:") == 0;
-            const bool pdu = sms_header_ && end_pos >= 26 && end_pos <= 660 && end_pos % 2 == 0 &&
-                std::all_of(rx_buffer_.begin(), rx_buffer_.begin() + end_pos,
-                            [](unsigned char c) { return std::isxdigit(c); });
-            if (header || pdu) {
-                if (pdu && sms_capture_->size() < 64) sms_capture_->emplace_back(rx_buffer_, 0, end_pos);
-                sms_header_ = header;
-                rx_buffer_.erase(0, end_pos + 2);
-                return true;
-            }
-        }
-    }
-#endif
     if (debug_) {
         ESP_LOGI(TAG, "<< %.64s (%u bytes) [%02x%02x%02x]", rx_buffer_.substr(0, end_pos).c_str(), end_pos,
             rx_buffer_[0], rx_buffer_[1], rx_buffer_[2]);
@@ -339,12 +321,8 @@ bool AtUart::ParseResponse() {
 }
 
 void AtUart::HandleUrc(const std::string& command, const std::vector<AtArgumentValue>& arguments) {
-    if (command == "CME ERROR"
-#if CONFIG_VOICE_TEMP_SMS_CONSOLE
-        || command == "CMS ERROR"
-#endif
-    ) {
-        cme_error_code_ = !arguments.empty() && arguments[0].type == AtArgumentValue::Type::Int ? arguments[0].int_value : 0;
+    if (command == "CME ERROR") {
+        cme_error_code_ = arguments[0].int_value;
         xEventGroupSetBits(event_group_handle_, AT_EVENT_COMMAND_ERROR);
         return;
     }
@@ -425,29 +403,10 @@ bool AtUart::SendData(const char* data, size_t length) {
     return true;
 }
 
-bool AtUart::SendCommandWithData(const std::string& command, size_t timeout_ms, bool add_crlf, const char* data, size_t data_length
-#if CONFIG_VOICE_TEMP_SMS_CONSOLE
-                                , std::vector<std::string>* sms_pdus
-#endif
-) {
+bool AtUart::SendCommandWithData(const std::string& command, size_t timeout_ms, bool add_crlf, const char* data, size_t data_length) {
     const int64_t entered_us = esp_timer_get_time();
     const uint32_t diagnostic_rx_before = diagnostic_rx_bytes_.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(command_mutex_);
-#if CONFIG_VOICE_TEMP_SMS_CONSOLE
-    auto reset_capture = [sms_pdus](AtUart* uart) {
-        if (!sms_pdus) return;
-        std::lock_guard<std::mutex> lock(uart->mutex_);
-        uart->sms_capture_ = nullptr;
-        uart->sms_header_ = false;
-    };
-    std::unique_ptr<AtUart, decltype(reset_capture)> capture_scope(this, reset_capture);
-    if (sms_pdus) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        sms_pdus->clear();
-        sms_capture_ = sms_pdus;
-        sms_header_ = false;
-    }
-#endif
     const int64_t acquired_us = esp_timer_get_time();
     auto trace_failure = [&](const char *phase, EventBits_t bits) {
         static int64_t last_trace_us = -5000000;
@@ -527,20 +486,6 @@ bool AtUart::SendCommandWithData(const std::string& command, size_t timeout_ms, 
 bool AtUart::SendCommand(const std::string& command, size_t timeout_ms, bool add_crlf) {
     return SendCommandWithData(command, timeout_ms, add_crlf, nullptr, 0);
 }
-
-#if CONFIG_VOICE_TEMP_SMS_CONSOLE
-bool AtUart::ReadSms(std::vector<std::string>& pdus) {
-    const bool format = SendCommand("AT+CMGF=0", 800);
-    // PDU is the default on modules that implement it. A modem may reject
-    // the format setter while still allowing reads from its current mode.
-    const bool listed = SendCommandWithData("AT+CMGL=4", 3000, true, nullptr, 0, &pdus);
-    if (!listed) {
-        const bool storage = SendCommand("AT+CPMS?", 800);
-        ESP_LOGW(TAG, "SMS AT capability: set_pdu=%d list=%d query_storage=%d", format, listed, storage);
-    }
-    return listed;
-}
-#endif
 
 std::string AtUart::GetResponse() const {
     std::lock_guard<std::mutex> lock(mutex_);
