@@ -8,7 +8,7 @@ import {MediaRecovery,RECOVERY_WINDOW_MS,deviceReceiveRate} from './media-recove
 import {bounded,recoverPage} from './browser-health.mjs';
 import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
-import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin} from './edge-call-evidence.mjs';
+import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial} from './edge-call-evidence.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
@@ -170,9 +170,10 @@ async function linked(c,a){
  // The page drops its peer on timeout; sample while the handshake is live.
  const setup={endpoint:c.name,samples:[]};
  (report.current.mediaSetup??=[]).push(setup);
- const started=Date.now();let nextSample=started;
+ const started=Date.now();let nextSample=started,serialCursor;
  return until(async()=>{
   const [s,lines]=await Promise.all([state(c),since(a)]);
+  serialCursor=recordMediaSetupSerial(setup,lines,serialCursor);
   if(lines.some(l=>/PeerConnectionState: 8|Guru Meditation/.test(l)))throw Error('ESP32 在媒体连接阶段报错');
   if(/超时|失败|占线|未在线|拒接/.test(s.status))throw Error(s.status);
   const now=Date.now(), connected=s.peer==='connected'&&lines.some(l=>dtlsOk.test(l));
@@ -386,7 +387,7 @@ async function run(name,fn){
  consecutiveUndelivered=wentSilent?consecutiveUndelivered+1:0;
  const ts=line=>line?.slice(0,26);
  result.deviceTimes={ring:match ? match.ringAt : ts(lines.find(l=>offerCached.test(l)||/reason=local_ring/.test(l))),answered:ts(lines.find(l=>deviceAnswer.test(l)||/reason=peer_accepted/.test(l))),connected:ts(lines.find(l=>dtlsOk.test(l))),closed:ts(findMediaClose(lines))};
- if(!result.pass)result.serialEvidence=lines.filter(l=>!/(?:MQTT (?:UP|SUB)|\{"|psw:|user:|credential)/i.test(l)&&/通话状态切换|Offer cached|PeerConnectionState|Channel bind|USB TURN ChannelBind|USB ICE peer probe|USB TURN using Send Indication|Connection OK|LocalIndication|PeerIndication|Failed to send Permission Request|WIFI_ICE:|VOICE_USB_(?:UDP|LINK):|AGENT:.*(?:Send allocate now|Failed to receive request|Failed to recv retry)|ICE 应答|ICE 控制包|DTLS:|AT_(?:RX_)?DIAG|UART.*overflow|Panic|Guru Meditation|AFE.*full|webrtc_connect_failed|network_4g: 网络状态|Send A:|关闭媒体连接|远端挂断收尾完成|Disconnecting/.test(l)).slice(-85);
+ if(!result.pass)result.serialEvidence=lines.filter(l=>!/(?:MQTT (?:UP|SUB)|\{"|psw:|user:|credential)/i.test(l)&&/通话状态切换|Offer cached|PeerConnectionState|Channel bind|USB TURN ChannelBind|USB ICE peer probe|USB TURN using Send Indication|Connection OK|LocalIndication|PeerIndication|Failed to send Permission Request|WIFI_ICE:|VOICE_USB_(?:UDP|LINK):|USB_CELL_DIAG|AGENT:.*(?:Send allocate now|Failed to receive request|Failed to recv retry)|ICE 应答|(?:ICE|DTLS) 控制包|DTLS:|AT_(?:RX_)?DIAG|UART.*overflow|Panic|Guru Meditation|AFE.*full|webrtc_connect_failed|network_4g: 网络状态|Send A:|关闭媒体连接|远端挂断收尾完成|Disconnecting/.test(l)).slice(-85);
  result.endpoints=await Promise.all(clients.map(async(c,i)=>({name:c.name,state:await state(c).catch(error=>({error:error.message})),signals:c.history.slice(offsets[i]).filter(m=>!['ice_response','ice_request','candidate','telemetry'].includes(m.type)),errors:c.errors.slice()})));
  if (report.rounds.length%5===0 && (await state(clients[0])).peer==='none') {
   const heapAnchor=await mark().catch(()=>'');

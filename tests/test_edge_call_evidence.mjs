@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin} from '../tools/voice-stability/edge-call-evidence.mjs';
+import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial} from '../tools/voice-stability/edge-call-evidence.mjs';
 
 test('a delayed offer and bye from the previous call cannot satisfy a new dial', () => {
   const sdp = id => `v=0\r\no=- ${id} 2 IN IP4 127.0.0.1\r\n`;
@@ -35,4 +35,23 @@ test('the server reject can precede the crossed-call stop on the ESP32', () => {
   const stopped = '11:36:22.732 dI (650685) Canceling crossed incoming and outgoing calls';
   assert.equal(findCrossedStop([connecting]), undefined);
   assert.equal(findCrossedStop([connecting, stopped]), stopped);
+});
+
+test('setup evidence retains early cell and TURN events across serial tail rotation', () => {
+  const line = (n, text) => `2026-12-06T17:56:17.${String(n).padStart(6,'0')} I (${n}) ${text}`;
+  const cell = line(1,'network_4g: USB_CELL_DIAG cell_changed=1 area_changed=0');
+  const start = line(2,'AGENT: Send allocate now');
+  const noise = line(3,'MQTT_SIG: payload with I (2) AGENT: Send allocate now');
+  const retries = Array.from({length:60}, (_,i)=>line(4+i,'AGENT: 1 Failed to receive request'));
+  const dtls = line(64,'DTLS: Server handshake success');
+  const setup = {};
+  let cursor = recordMediaSetupSerial(setup,[cell,start,noise,...retries.slice(0,30)]);
+  cursor = recordMediaSetupSerial(setup,[...retries.slice(25,40)],cursor);
+  cursor = recordMediaSetupSerial(setup,[...retries.slice(40),dtls],cursor);
+  recordMediaSetupSerial(setup,[...retries.slice(40),dtls],cursor);
+  assert.deepEqual(setup.serialEvidence.slice(0,2),[cell,start]);
+  assert.equal(setup.serialEvidence.at(-1),dtls);
+  assert.equal(setup.serialEvidence.length,48);
+  assert.equal(new Set(setup.serialEvidence).size,48);
+  assert(!setup.serialEvidence.includes(noise));
 });

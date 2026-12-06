@@ -1,5 +1,19 @@
 const normalMediaClose = /远端挂断收尾完成|VOICE_AFE: stop result=0|当前已经空闲|reason=(?:remote_bye|local_close|remote_reject|call_timeout)/;
 const crossedStop = /Canceling crossed incoming and outgoing calls|Received reject, closing connection/;
+const mediaSetupLine = /^\S+ (?:esp> )?[IWEVD] \(\d+\) (?:network_4g: (?:USB_CELL_DIAG |网络状态: 已断开)|webrtc: PeerConnectionState: |AGENT: (?:[01] )?(?:Send allocate now|Failed to receive request|Failed to recv retry|Failed to send Permission Request|Connection OK|Channel bind success|Not find pair for Channel bind response)|DTLS: (?:Start to do|Server handshake|Client handshake|SRTP connected)|udp_socket: (?:USB TURN ChannelBind|ICE 控制包接收队列满|DTLS 控制包接收队列满)|VOICE_USB_UDP: USB UDP (?:socket opened|closed))/;
+
+// The serial bridge only keeps a recent tail. Keep the start and the latest
+// events from each setup even when a burst of logs pushes the start out.
+export function recordMediaSetupSerial(setup, lines, cursor) {
+  if (!lines.length) return cursor;
+  const evidence = setup.serialEvidence ??= [];
+  const start = cursor ? lines.lastIndexOf(cursor) + 1 : 0;
+  for (let i = start; i < lines.length; ++i) {
+    if (mediaSetupLine.test(lines[i])) evidence.push(lines[i]);
+  }
+  if (evidence.length > 48) evidence.splice(16, evidence.length - 48);
+  return lines.at(-1);
+}
 
 export function findMediaClose(lines) {
   let receivedBye = false;
