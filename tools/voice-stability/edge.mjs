@@ -18,6 +18,8 @@ const report={started:new Date().toISOString(),minRounds:Number(process.env.VOIC
 report.longMediaRecoveryWindowMs=RECOVERY_WINDOW_MS;
 const path=process.env.VOICE_TEST_REPORT || 'build/wifi-overnight-20261201/report.json';
 const stopFile=process.env.VOICE_TEST_STOP_FILE;
+const stopping=()=>Boolean(stopFile&&existsSync(stopFile));
+class MaintenanceStop extends Error {}
 const oneLong=process.env.VOICE_TEST_LONG_DIRECTION;
 const longDuration=Number(process.env.VOICE_TEST_LONG_MS||1800000);
 assert(Number.isInteger(longDuration)&&longDuration>=30000);
@@ -217,9 +219,10 @@ async function steadyCall(c,a){
  for(;;){
   const elapsed=Date.now()-started;
   const recoveryLeft=recovery ? RECOVERY_WINDOW_MS-(elapsed-recovery.summary.failedAtMs) : null;
-  if(recovery && (recoveryLeft<0 || (stopFile&&existsSync(stopFile)))){
+  if(recovery && (recoveryLeft<0 || stopping())){
    throw recovery.finish(elapsed,recoveryLeft<0?'window-ended':'stopped');
   }
+  if(stopping())throw new MaintenanceStop();
   const [serialRead, browserRead]=await Promise.allSettled([since(lastSerial),evalPage(c,async()=>{
    const pageState={visibility:document.visibilityState,discarded:document.wasDiscarded===true,events:window.__voiceLifecycle?.slice(-10)};
    const peer=pc;
@@ -334,14 +337,14 @@ async function answerIncoming(a,c){
  await command('cmd answer');
  await until(async()=> (await since(a)).some(l=>deviceAnswer.test(l)), '设备未执行接听');
 }
-async function cleanup(a) {
+async function cleanup(a,connectedCall=false) {
  for(const c of clients){c.captureOffer=false;c.releaseOffer=null;c.injectBundle=false;}
  for(const c of clients) {
   const s=await state(c).catch(()=>null);if(!s)continue;
   if(s.hangup)await click(c,'btnHangup').catch(()=>{});else if(s.answer)await click(c,'btnReject').catch(()=>{});
  }
  const lines=await since(a);
- if (lines.some(l=>l.includes('通话状态切换'))&&!findMediaClose(lines))await command('cmd close');
+ if ((connectedCall||lines.some(l=>l.includes('通话状态切换')))&&!findMediaClose(lines))await command('cmd close');
 }
 let consecutiveUndelivered=0;
 const noDelivery=/^ESP32没有收到来电 offer$|^网页未?收到设备?来电$|^网页没有收到来电$|^没有全部收到可接听来电$|^设备未先开始呼出$/;
@@ -351,7 +354,19 @@ async function run(name,fn){
  await save();
  let result={name,start:new Date(t).toISOString()};
  try{Object.assign(result,await fn(a,t));result.pass=true;}
- catch(error){result.pass=false;result.reason=report.current.recovery?.reason??error.message;if(report.current.samples)result.samples=report.current.samples;if(report.current.rtpDiagnostic)result.rtpDiagnostic=report.current.rtpDiagnostic;result.beforeCleanup=await Promise.all(clients.map(async c=>({name:c.name,...await state(c).catch(()=>({pageUnavailable:true})),stats:await peerStats(c).catch(()=>null)})));await cleanup(a).catch(e=>result.cleanupError=e.message);}
+ catch(error){
+  if(error instanceof MaintenanceStop){
+   const beforeClose=await mark();
+   await cleanup(beforeClose,true);
+   await until(async()=>findMediaClose(await since(beforeClose)),'维护暂停后 ESP32 未确认挂断',7000);
+   report.maintenanceStop={...report.current,reason:'测试维护暂停',stoppedAt:new Date().toISOString()};
+   delete report.current;
+   await save();
+   console.log('STOP '+name+': 测试维护暂停');
+   return false;
+  }
+  result.pass=false;result.reason=report.current.recovery?.reason??error.message;if(report.current.samples)result.samples=report.current.samples;if(report.current.rtpDiagnostic)result.rtpDiagnostic=report.current.rtpDiagnostic;result.beforeCleanup=await Promise.all(clients.map(async c=>({name:c.name,...await state(c).catch(()=>({pageUnavailable:true})),stats:await peerStats(c).catch(()=>null)})));await cleanup(a).catch(e=>result.cleanupError=e.message);
+ }
  if(report.current.mediaSetup)result.mediaSetup=report.current.mediaSetup;
  if(report.current.turnEvents)result.turnEvents=report.current.turnEvents;
  if(report.current.recovery)result.recovery=report.current.recovery;
@@ -486,7 +501,7 @@ try {
   if(!probe.ok)throw Error(probe.reason);
  }
  async function requireOnline() {
-  while(Date.now()+35000<deadline && !(stopFile&&existsSync(stopFile))) {
+  while(Date.now()+35000<deadline && !stopping()) {
    try{
     const lines=await logs();const last=lines.at(-1)||'',clock=Date.parse(last.split(' ')[0]);
     if(/Entering gdb stub|Guru Meditation/.test(last))throw Error('device panic');
@@ -523,12 +538,12 @@ try {
  async function idleFor(ms) {
   let anchor=await mark().catch(()=>''), absent=false;
   const target=Math.min(deadline,Date.now()+ms);
-  while(Date.now()<target && !(stopFile&&existsSync(stopFile))){
+  while(Date.now()<target && !stopping()){
    await sleep(Math.min(5000,target-Date.now()));
    try{const newer=await since(anchor);anchor=newer.at(-1)||anchor;if(absent){report.idleEvents??=[];report.idleEvents.push({at:new Date().toISOString(),kind:'console-restored'});await save();}absent=false;const text=newer.filter(l=>/Guru Meditation|Brownout detector|rst:0x|wifi:state:.*-> init|VOICE_AFE: Reserved/.test(l));if(text.length){report.idleEvents??=[];report.idleEvents.push(...text.map(line=>({at:line.slice(0,26),kind:'device-event',detail:line.slice(27,240)})));await save();}}catch{if(!absent){absent=true;report.idleEvents??=[];report.idleEvents.push({at:new Date().toISOString(),kind:'console-unavailable'});await save();}}
   }
  }
- const active=(reserveMs=35000)=>Date.now()+reserveMs<deadline && !(stopFile&&existsSync(stopFile));
+ const active=(reserveMs=35000)=>Date.now()+reserveMs<deadline && !stopping();
  const attempt=async(name,fn,reserveMs)=>{
   for(const c of clients){
    await recoverPage(c,openPage,async event=>{
@@ -538,7 +553,7 @@ try {
    });
    if(!active(reserveMs))return false;
   }
-  try{await run(`${++i}. ${name}`,fn);}
+  try{if(await run(`${++i}. ${name}`,fn)===false)return false;}
   catch(error){report.runnerErrors??=[];report.runnerErrors.push({at:new Date().toISOString(),scenario:name,reason:error.message.split('\n')[0]});delete report.current;await save();await idleFor(20000);}
   return true;
  };
@@ -565,7 +580,7 @@ try {
  report.shortAttempted=shortDone;
  report.longAttempted=longDone;
  clearInterval(hourly);
- report.phase=stopFile&&existsSync(stopFile)?'stopped':shortDone===targetShort&&longDone===(oneLong?1:2)?'complete':'incomplete';
+ report.phase=stopping()?'stopped':shortDone===targetShort&&longDone===(oneLong?1:2)?'complete':'incomplete';
 
 } catch(error) {
  report.phase='interrupted';report.interruption=error.message;process.exitCode=1;
