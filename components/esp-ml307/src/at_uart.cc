@@ -530,8 +530,15 @@ bool AtUart::SendCommand(const std::string& command, size_t timeout_ms, bool add
 
 #if CONFIG_VOICE_TEMP_SMS_CONSOLE
 bool AtUart::ReadSms(std::vector<std::string>& pdus) {
-    return SendCommand("AT+CMGF=0", 800) &&
-           SendCommandWithData("AT+CMGL=4", 3000, true, nullptr, 0, &pdus);
+    const bool format = SendCommand("AT+CMGF=0", 800);
+    // PDU is the default on modules that implement it. A modem may reject
+    // the format setter while still allowing reads from its current mode.
+    const bool listed = SendCommandWithData("AT+CMGL=4", 3000, true, nullptr, 0, &pdus);
+    if (!listed) {
+        const bool storage = SendCommand("AT+CPMS?", 800);
+        ESP_LOGW(TAG, "SMS AT capability: set_pdu=%d list=%d query_storage=%d", format, listed, storage);
+    }
+    return listed;
 }
 #endif
 
