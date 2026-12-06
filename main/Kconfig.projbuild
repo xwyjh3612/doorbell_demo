@@ -28,6 +28,14 @@ config VOICE_ML307_USB_OBSERVER
         Disable the USB Serial/JTAG secondary console in this debug build.
         Leave disabled in normal firmware and on boards using these pins.
 
+config VOICE_TEMP_SMS_CONSOLE
+    bool "Temporary local ML307 SMS viewer"
+    depends on !VOICE_WIFI_TRANSPORT
+    default n
+    help
+        Read stored SMS on explicit serial request while the device is idle.
+        Leave disabled in regular firmware.
+
 config VOICE_STATUS_INDICATOR_ENABLE
     bool "Include V7 mainboard RGB status LED (GPIO39, WS2812B-2020-V6)"
     depends on IDF_TARGET_ESP32S3

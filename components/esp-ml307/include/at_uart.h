@@ -1,6 +1,7 @@
 #ifndef _AT_UART_H_
 #define _AT_UART_H_
 
+#include "sdkconfig.h"
 #include <string>
 #include <vector>
 #include <functional>
@@ -73,7 +74,14 @@ public:
     
     // 数据发送
     bool SendCommand(const std::string& command, size_t timeout_ms = 1000, bool add_crlf = true);
-    bool SendCommandWithData(const std::string& command, size_t timeout_ms = 1000, bool add_crlf = true, const char* data = nullptr, size_t data_length = 0);
+    bool SendCommandWithData(const std::string& command, size_t timeout_ms = 1000, bool add_crlf = true, const char* data = nullptr, size_t data_length = 0
+#if CONFIG_VOICE_TEMP_SMS_CONSOLE
+                             , std::vector<std::string>* sms_pdus = nullptr
+#endif
+    );
+#if CONFIG_VOICE_TEMP_SMS_CONSOLE
+    bool ReadSms(std::vector<std::string>& pdus);
+#endif
     std::string GetResponse() const;
     int GetCmeErrorCode() const { return cme_error_code_; }
     
@@ -109,6 +117,10 @@ private:
     bool wait_for_response_ = false;
     std::mutex command_mutex_;
     mutable std::mutex mutex_;
+#if CONFIG_VOICE_TEMP_SMS_CONSOLE
+    std::vector<std::string>* sms_capture_ = nullptr; // protected by mutex_
+    bool sms_header_ = false;
+#endif
     std::mutex dtr_mutex_;
     esp_pm_lock_handle_t pm_lock_;
     esp_pm_lock_handle_t ri_pm_lock_;  // RI pin PM lock

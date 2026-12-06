@@ -147,6 +147,21 @@ static int cmd_cli(int argc, char **argv) {
 }
 
 #if !CONFIG_VOICE_WIFI_TRANSPORT
+#if CONFIG_VOICE_TEMP_SMS_CONSOLE
+static int sms_cli(int argc, char **) {
+    if (argc != 1) return 1;
+    std::vector<std::string> pdus;
+    voice_call_lock();
+    auto* modem = Network4g::GetModemInstance();
+    const bool idle = webrtc_get_call_state() == CALL_STATE_IDLE && !ota_is_in_progress();
+    const bool read = idle && modem && modem->GetAtUart()->ReadSms(pdus);
+    voice_call_unlock();
+    if (read) for (const auto& pdu : pdus) printf("VOICE_SMS_PDU %s\n", pdu.c_str());
+    puts(read ? "VOICE_SMS_END" : idle ? "VOICE_SMS_ERROR" : "VOICE_SMS_BUSY");
+    fflush(stdout);
+    return read ? 0 : 1;
+}
+#endif
 static int modem_cli(int argc, char **argv) {
     if (argc != 2 || std::strcmp(argv[1], "restart") != 0) {
         ESP_LOGI("MODEM_RECOVERY", "Usage: modem restart (idle only)");
@@ -273,6 +288,9 @@ static int capture_to_player_cli(int argc, char **argv) {
             .func = cmd_cli,
         },
 #if !CONFIG_VOICE_WIFI_TRANSPORT
+#if CONFIG_VOICE_TEMP_SMS_CONSOLE
+        {.command = "sms", .help = "Read locally stored SMS while idle", .func = sms_cli},
+#endif
         {
             .command = "modem",
             .help = "Restart ML307 after failed call: modem restart (idle only)\n",
