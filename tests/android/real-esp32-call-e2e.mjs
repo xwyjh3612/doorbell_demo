@@ -132,6 +132,7 @@ const connected = async (name, after, seconds) => {
   const samples = new Map(), started = Date.now(), deadline = started + seconds * 1000;
   const trend = new DeviceReceiveTrend();
   let lastMedia = started, cursor = after, lastSave = 0, growing = 0, recovery, previousAudio;
+  let remoteHangup = false;
   report.current.samples = [];
   const failMedia = (reason, atMs) => {
     if (recovery) return;
@@ -146,11 +147,18 @@ const connected = async (name, after, seconds) => {
     for (const line of await logs()) {
       if (line <= cursor) continue;
       cursor = line;
+      if (line > connection && /MQTT_SIG: Received bye, closing connection\s*$/.test(line)) remoteHangup = true;
       if (/USB_(?:RX|CELL)_DIAG /.test(line)) (report.current.usbDiagnostics ??= []).push(line);
       const failure = /Guru Meditation|PANIC|PeerConnectionState: [18](?!\d)|reason=webrtc_connect_failed|Ringbuffer.*full/.exec(line);
       if (failure) {
         report.current.deviceFailure = {at:line.slice(0,26), event:failure[0].slice(0,96)};
-        if (recovery) throw recovery.finish(Date.now() - started, 'call-ended');
+        if (recovery) {
+          const error = recovery.finish(Date.now() - started, 'call-ended');
+          // A peer that gives up on an impaired link may still close cleanly.
+          // Record the failed call and let finishMediaCall verify both idle states.
+          if (remoteHangup && failure[0] === 'PeerConnectionState: 1') return error.message;
+          throw error;
+        }
         throw Error('ESP32 failed during ' + name);
       }
       const match = line.match(audioPattern);
