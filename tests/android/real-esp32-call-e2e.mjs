@@ -9,6 +9,8 @@ import { writeState } from './state-file.mjs';
 import { appUiTimeout, readAppUi } from './app-ui.mjs';
 import { DeviceReceiveTrend } from '../../tools/voice-stability/rtp-trend.mjs';
 import { MediaRecovery, RECOVERY_WINDOW_MS, deviceReceiveRate } from '../../tools/voice-stability/media-recovery.mjs';
+import { bounded } from '../../tools/voice-stability/browser-health.mjs';
+import { recordMediaSetupSerial } from '../../tools/voice-stability/edge-call-evidence.mjs';
 import { appMediaStates } from './app-media-evidence.mjs';
 
 const args = process.argv.slice(2);
@@ -202,8 +204,8 @@ const connected = async (name, after, seconds) => {
 
 async function finishMediaCall(failure, hangup) {
   if (failure) {
-    // A completed recovery observation is a failed case. Continue the suite
-    // only once the board and App have both returned to idle.
+    // Keep known media failures as failed cases. Only continue once the
+    // board and App have both returned to idle.
     await finish(failure);
     const after = await anchor();
     await command('cmd close');
@@ -213,6 +215,35 @@ async function finishMediaCall(failure, hangup) {
     await hangup();
     await finish();
   }
+}
+
+async function waitEdgeAfterDecline(page, after) {
+  const setup = {endpoint: 'Edge'};
+  (report.current.mediaSetup ??= []).push(setup);
+  const deadline = Date.now() + 17000;
+  let cursor;
+  while (Date.now() < deadline) {
+    checkStop();
+    const [edge, serial] = await Promise.all([
+      bounded(page.evaluate(() => ({peer: pc?.connectionState ?? 'none',
+        ice: pc?.iceConnectionState ?? 'none', status: document.querySelector('#callStatus').textContent,
+        idle: pc === null && activeCallId === null && pendingCallerId === null})), 'Edge 接听页面没有响应'),
+      logs(),
+    ]);
+    const lines = serial.filter(line => line > after);
+    cursor = recordMediaSetupSerial(setup, lines, cursor);
+    setup.lastEdge = edge;
+    if (lines.some(line => /Guru Meditation|Interrupt wdt timeout|rst:0x|Brownout detector/.test(line))) {
+      throw Error('Edge 接听期间主板异常重启或崩溃');
+    }
+    if (edge.peer === 'connected') return;
+    const invalidMac = setup.serialEvidence?.find(line => /\bDTLS: Server handshake return -0x7180\b/.test(line));
+    if (invalidMac && edge.idle && edge.status === '语音连接失败') {
+      return 'Edge 接听后主板 DTLS 握手校验失败（-0x7180）';
+    }
+    await pause(150);
+  }
+  throw Error('Edge 接听后未在 17 秒内建立媒体连接');
 }
 
 try {
@@ -296,16 +327,17 @@ async function runCalls(appVersion, androidApi) {
       await answer.waitFor();
       await page.waitForFunction(() => !document.querySelector('#btnAnswer').disabled);
       await click('拒接'); await waitUi('待机');
+      const beforeAnswer = await anchor();
       await answer.click({timeout: 3000});
-      await page.waitForFunction(() => pc?.connectionState === 'connected', {}, {timeout: 17000});
-      await waitLog(/reason=webrtc_connected/, after);
-      await waitLog(/Send A:\d+ \[[1-9]\d*:[1-9]\d*\] Recv A:\d+ \[[1-9]\d*:[1-9]\d*\]/, after);
-      await waitUi('待机');
-      const beforeHangup = await anchor();
-      await page.locator('#btnHangup').click({timeout: 3000});
-      await waitLog(/Received bye, closing connection/, beforeHangup);
-      results.push({ scenario: 'app-declines-other-endpoint-answers', passed: true });
-      await finish();
+      await finishMediaCall(await waitEdgeAfterDecline(page, beforeAnswer), async () => {
+        await waitLog(/reason=webrtc_connected/, after);
+        await waitLog(/Send A:\d+ \[[1-9]\d*:[1-9]\d*\] Recv A:\d+ \[[1-9]\d*:[1-9]\d*\]/, after);
+        await waitUi('待机');
+        const beforeHangup = await anchor();
+        await page.locator('#btnHangup').click({timeout: 3000});
+        await waitLog(/Received bye, closing connection/, beforeHangup);
+        results.push({ scenario: 'app-declines-other-endpoint-answers', passed: true });
+      });
       await pause(2500);
 
       await begin('App 和 Edge 同时抢接');
