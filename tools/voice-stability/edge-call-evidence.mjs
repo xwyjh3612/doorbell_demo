@@ -39,6 +39,25 @@ export function offerOrigin(sdp) {
   return origin ? origin[1] : undefined;
 }
 
+function parseMqttLogObject(text) {
+  text = text.trimStart();
+  if (text[0] !== '{') return;
+  // A complete JSON object can be followed by stray serial bytes. Ignore
+  // braces inside strings, including the escaped SDP in an offer.
+  let depth = 0, quoted = false;
+  for (let i = 0; i < text.length; ++i) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '\\') ++i;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === '{') ++depth;
+    else if (c === '}' && --depth === 0) {
+      try { return JSON.parse(text.slice(0, i + 1)); } catch { return; }
+    }
+  }
+}
+
 // The device logs the MQTT message before handling it. Identify the cached
 // offer by its SDP origin rather than accepting a ring from an earlier dial.
 export function findCachedOffer(lines, expected) {
@@ -49,8 +68,7 @@ export function findCachedOffer(lines, expected) {
     if (start >= 0) {
       const payload = line.indexOf(']: ', start);
       if (payload < 0) continue;
-      let message;
-      try { message = JSON.parse(line.slice(payload + 3)); } catch { continue; }
+      const message = parseMqttLogObject(line.slice(payload + 3));
       if (message?.type === 'offer' || message?.type === 'bye') {
         matching = message.type === 'offer' && offerOrigin(message.data) === expected;
         cached = undefined;

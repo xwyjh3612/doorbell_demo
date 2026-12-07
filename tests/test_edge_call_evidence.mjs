@@ -18,6 +18,21 @@ test('a delayed offer and bye from the previous call cannot satisfy a new dial',
   assert.equal(findCachedOffer([...seen, ringing, cached, bye], expected), undefined);
 });
 
+test('a complete offer with extra serial bytes still requires the right origin and ring', () => {
+  const sdp = 'v=0\r\no=- 5931845683824720558 2 IN IP4 127.0.0.1\r\na=x-test:{"end":"}\\\\"}\r\n';
+  const mqtt = 'I MQTT_SIG: MQTT SUB [/voice/test/device/down]: ';
+  const body = JSON.stringify({type:'offer', data:sdp, metadata:{relay:true}});
+  const offer = mqtt + body + 'x'.repeat(512);
+  const cached = 'Offer cached, waiting for user to answer/reject';
+  const ringing = '通话状态切换: idle -> incoming, reason=remote_offer';
+  const expected = offerOrigin(sdp);
+  assert.equal(findCachedOffer([offer, cached, ringing], expected), cached);
+  assert.equal(findCachedOffer([offer, cached], expected), undefined);
+  assert.equal(findCachedOffer([offer, cached, ringing], '100 2'), undefined);
+  assert.equal(findCachedOffer([mqtt + body.slice(0,-1), cached, ringing], expected), undefined);
+  assert.equal(findCachedOffer([offer, cached, ringing, mqtt + '{"type":"bye"}extra'], expected), undefined);
+});
+
 test('a remote bye can finish through the USB socket without the normal close log', () => {
   const bye = '11:44:01.708 MQTT_SIG: Received message type: bye';
   const dtls = '11:44:01.528 DTLS: Detected DTLS connection close ret -30848';
