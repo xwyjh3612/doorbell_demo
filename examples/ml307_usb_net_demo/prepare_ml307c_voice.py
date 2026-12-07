@@ -124,7 +124,10 @@ def udp(t):
         t = replace(t, '    int next_id = 2;', '#endif\n    mutable std::mutex lock_;\n#if !CONFIG_VOICE_WIFI_TRANSPORT')
     else:
         t = replace(t, '    int next_id = 2;', '    mutable std::mutex lock_;')
-    for method in ('int send(', 'int recv_any(', 'uint32_t next_control_wait(', 'void close_all('):
+    methods = ('int send(', 'int recv_any(', 'uint32_t next_control_wait(', 'void close_all(')
+    if args.product:
+        methods += ('uint32_t receive_budget(',)
+    for method in methods:
         start = t.index('    ' + method)
         body = t.index('{\n', start) + len('{\n')
         t = t[:body] + '        std::lock_guard<std::mutex> lock(lock_);\n' + t[body:]

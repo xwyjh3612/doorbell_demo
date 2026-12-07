@@ -6,6 +6,7 @@
 #include "latest_udp_packet.h"
 #include "ice_udp_inbox.h"
 #ifdef VOICE_USB_MEDIA_RNDIS
+#include "usb_turn_allocate.h"
 #include "usb_turn_bind.h"
 #include "usb_ice_peer_probe.h"
 #include "udp_receive_wait.h"
@@ -43,6 +44,8 @@ struct UdpConnection {
 #ifdef VOICE_USB_MEDIA_RNDIS
     IceUdpInbox dtls_packets;
     std::atomic<unsigned> dtls_drops{0};
+    UsbTurnAllocate usb_turn_allocate;
+    const udp_socket_t* usb_allocate_socket = nullptr;
     UsbTurnBind usb_turn_bind;
     UsbIcePeerProbe usb_peer_probe;
     bool usb_using_indications = false;
@@ -194,7 +197,10 @@ public:
         int r = c->udp->Send(data, sock->timeout_sec);
 #ifdef VOICE_USB_MEDIA_RNDIS
         c->usb_turn_bind.sent(data, now); // also retry when the first UDP write failed
-        if (r == len) c->usb_peer_probe.sent(data);
+        if (r == len) {
+            if (c->usb_turn_allocate.sent(data, now)) c->usb_allocate_socket = sock;
+            c->usb_peer_probe.sent(data);
+        }
 #endif
         //ESP_LOGI(TAG, "send %s:%u, len=%d, ret=%d", ip.c_str(), port, len, r);
         return r;
@@ -209,6 +215,8 @@ public:
             bool ready = false;
             while (!ready && c->ice_packets.take(packet)) {
 #ifdef VOICE_USB_MEDIA_RNDIS
+                const uint32_t allocate_ms = c->usb_turn_allocate.observe(packet, now);
+                if (allocate_ms > 500) ESP_LOGI(TAG, "USB TURN Allocate reply after %u ms", (unsigned)allocate_ms);
                 if (c->usb_turn_bind.observe(packet, now)) {
                     if (IceUdpInbox::stun_type(packet) == 0x0109 && c->usb_using_indications) {
                         c->usb_using_indications = false;
@@ -279,6 +287,18 @@ public:
         }
         return 0;   // ⭐ 非阻塞：没数据
     }
+
+#ifdef VOICE_USB_MEDIA_RNDIS
+    uint32_t receive_budget(const udp_socket_t* sock, uint32_t budget_ms) const {
+        const uint32_t now = esp_timer_get_time() / 1000;
+        for (const auto &kv : conns) {
+            if (kv.second->usb_allocate_socket == sock) {
+                budget_ms = kv.second->usb_turn_allocate.receive_budget(budget_ms, now);
+            }
+        }
+        return budget_ms;
+    }
+#endif
 
     uint32_t next_control_wait(uint32_t wait_ms) const {
         const uint32_t now = esp_timer_get_time() / 1000;
@@ -379,7 +399,7 @@ int udp_socket_recvfrom_nowait(udp_socket_t *sock,
 {
 #ifdef VOICE_USB_MEDIA_RNDIS
     const uint32_t timeout_ms = (sock && sock->timeout_sec > 0) ? sock->timeout_sec : 0;
-    return udp_receive_with_deadline(timeout_ms, nowait,
+    return udp_receive_with_deadline(nowait ? 0 : g_udp.receive_budget(sock, timeout_ms), nowait,
         [] { return uint32_t(esp_timer_get_time() / 1000); },
         [&] { return g_udp.recv_any(addr, buf, len); },
         [](uint32_t remaining) {
