@@ -29,17 +29,16 @@ final class AlertCenter {
     private int filter;
     private Dialog dialog;
     private LinearLayout body,records,filters;
-    private TextView sync;
     private final SimpleDateFormat key=fmt("yyyy-MM-dd"),clock=fmt("HH:mm"),seconds=fmt("HH:mm:ss"),date=fmt("MM月dd日"),full=fmt("yyyy年MM月dd日");
     private static SimpleDateFormat fmt(String f){return new SimpleDateFormat(f,Locale.CHINA);}
     private static final class Event {final long at;final String device;Event(long t,String d){at=t;device=d;}}
     AlertCenter(Activity activity){
-        host=activity;entry=row();entry.setPadding(dp(14),dp(12),dp(14),dp(12));entry.setMinimumHeight(dp(70));
+        host=activity;entry=row();entry.setPadding(dp(14),dp(8),dp(14),dp(8));entry.setMinimumHeight(dp(54));
         entry.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22ffc179),panel(0xff252a32,0xff615044,17),null));
         entry.setOnClickListener(v->open());entry.setFocusable(true);
-        entry.addView(bell(38),new LinearLayout.LayoutParams(dp(38),dp(38)));
+        entry.addView(bell(31),new LinearLayout.LayoutParams(dp(31),dp(31)));
         LinearLayout labels=col();labels.setPadding(dp(12),0,dp(4),0);entry.addView(labels,weight());
-        labels.addView(label("呼出预警记录",16,INK,true));preview=label("等待同步呼出预警",12,DIM,false);labels.addView(preview);
+        labels.addView(label("呼出预警",15,INK,true));preview=label("",12,DIM,false);preview.setVisibility(View.GONE);labels.addView(preview);
         badge=label("查看  ›",13,AMBER,true);entry.addView(badge);
     }
     private int dp(int x){return Math.round(x*host.getResources().getDisplayMetrics().density);}
@@ -61,28 +60,28 @@ final class AlertCenter {
         Collections.sort(events,(a,b)->Long.compare(b.at,a.at));
         preview.setText(events.isEmpty()?(ready?"暂无设备呼出预警":online?"正在同步设备记录…":"等待同步呼出预警"):
                 "最近呼出  ·  "+dayName(events.get(0).at)+" "+time(clock,events.get(0).at));
-        badge.setText(today()>0?"今日 "+today()+"  ›":"查看  ›");if(dialog!=null)draw();
+        preview.setVisibility(events.isEmpty()?View.GONE:View.VISIBLE);
+        badge.setText(today()>0?"今日 "+today()+"  ›":"›");if(dialog!=null)draw();
     }
     void close(){if(dialog!=null)dialog.dismiss();}
     void open(){
         if(dialog!=null)return;filter=0;Dialog d=new Dialog(host,android.R.style.Theme_Material_NoActionBar);dialog=d;
-        d.setOnDismissListener(v->{dialog=null;body=null;records=null;filters=null;sync=null;});
-        LinearLayout root=col();root.setBackgroundColor(NIGHT);LinearLayout bar=row();bar.setPadding(dp(18),0,dp(18),0);root.addView(bar,new LinearLayout.LayoutParams(-1,dp(56)));
-        TextView back=label("关闭",15,INK,true);back.setGravity(Gravity.CENTER_VERTICAL);back.setMinimumHeight(dp(48));back.setMinimumWidth(dp(78));back.setOnClickListener(v->d.dismiss());back.setFocusable(true);bar.addView(back,weight());
-        sync=label("",12,TEAL,true);bar.addView(sync);
-        ScrollView scroll=new ScrollView(host);scroll.setFillViewport(true);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));body=col();body.setPadding(dp(20),dp(8),dp(20),dp(30));scroll.addView(body);
+        d.setOnDismissListener(v->{dialog=null;body=null;records=null;filters=null;});
+        LinearLayout root=col();root.setBackgroundColor(NIGHT);
+        PageHeader.addTo(root,"呼出预警",false,d::dismiss);
+        ScrollView scroll=new ScrollView(host);scroll.setFillViewport(true);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));body=col();body.setPadding(dp(20),dp(16),dp(20),dp(30));scroll.addView(body);
         d.setContentView(root);Window w=d.getWindow();if(w!=null){w.setStatusBarColor(NIGHT);w.setNavigationBarColor(NIGHT);}draw();d.show();
     }
     private void draw(){
-        body.removeAllViews();sync.setText(online?(ready?"●  已同步":"●  同步中"):"○  本机记录");
-        add(body,label("呼出预警",31,INK,true),0);add(body,label("设备主动呼叫时，在这里留下一条记录。",14,DIM,false),4);
-        LinearLayout hero=col();hero.setPadding(dp(18),dp(17),dp(18),dp(16));GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff34343a,0xff1d2d3f,0xff142939});g.setCornerRadius(dp(21));g.setStroke(dp(1),0xff534a40);hero.setBackground(g);add(body,hero,18);
+        body.removeAllViews();
+        LinearLayout hero=col();hero.setPadding(dp(18),dp(17),dp(18),dp(16));GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff34343a,0xff1d2d3f,0xff142939});g.setCornerRadius(dp(21));g.setStroke(dp(1),0xff534a40);hero.setBackground(g);add(body,hero,0);
         LinearLayout head=row();hero.addView(head);head.addView(label("最近一次呼出",14,AMBER,true),weight());head.addView(bell(30),new LinearLayout.LayoutParams(dp(30),dp(30)));
         Event first=events.isEmpty()?null:events.get(0);TextView when=label(first==null?"— —":time(seconds,first.at),34,INK,true);when.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));when.setFontFeatureSettings("tnum");add(hero,when,3);
         add(hero,label(first==null?"暂无时间记录":time(full,first.at)+"  ·  "+new SimpleDateFormat("EEEE",Locale.CHINA).format(new Date(first.at)),12,DIM,false),1);
         View rule=new View(host);rule.setBackgroundColor(LINE);LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,dp(1));rp.topMargin=dp(14);hero.addView(rule,rp);
         LinearLayout stats=row();add(hero,stats,12);stats.addView(label("今日  "+today()+" 条",14,INK,true),weight());stats.addView(label("最近记录  "+events.size()+" 条",13,DIM,false));
-        LinearLayout header=row();add(body,header,23);header.addView(label("呼出时间线",19,INK,true),weight());header.addView(label("最近 100 条",11,DIM,false));
+        LinearLayout header=row();add(body,header,23);header.addView(label("呼出时间线",19,INK,true),weight());
+        header.addView(label(online?(ready?"●  已同步":"●  同步中"):"○  本机记录",12,TEAL,true));
         filters=row();add(body,filters,9);records=col();add(body,records,4);drawList();
     }
     private void drawList(){

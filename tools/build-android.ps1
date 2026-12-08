@@ -2,7 +2,9 @@ param(
     [string]$JavaHome = 'F:\android\Java\jdk-17.0.11',
     [string]$SdkHome = 'F:\android\sdk',
     [string]$GradleHome = 'F:\android\gradle\8.10.2',
-    [string]$GradleUserHome = 'F:\android\repository\gradle'
+    [string]$GradleUserHome = 'F:\android\repository\gradle',
+    [ValidatePattern('^[A-Za-z0-9_-]+\.apk$')]
+    [string]$OutputName = 'voice-intercom-demo.apk'
 )
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path $PSScriptRoot -Parent
@@ -29,7 +31,7 @@ if (-not (Test-Path -LiteralPath $gradle)) {
 if ($LASTEXITCODE -ne 0) { throw 'Android 构建或检查失败。' }
 $destination = Join-Path $taskRoot 'outputs/android'
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
-$apk = Join-Path $destination 'voice-intercom-demo.apk'
+$apk = Join-Path $destination $OutputName
 Copy-Item -LiteralPath (Join-Path $taskRoot 'android/app/build/outputs/apk/debug/app-debug.apk') -Destination $apk -Force
 Get-FileHash -LiteralPath $apk -Algorithm SHA256
 Write-Host "演示 APK：$apk"

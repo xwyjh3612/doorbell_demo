@@ -329,7 +329,11 @@ public final class CallService extends Service implements AudioPeer.Listener {
         if (!running || socket != null) return;
         registered = false; groupClaims=false; iceServers = null; transport = "连接中"; render();
         String url = server.replaceFirst("^https://", "wss://") + "/signaling";
-        socket = client.newWebSocket(new Request.Builder().url(url).build(), new WebSocketListener() {
+        Request.Builder request=new Request.Builder().url(url);
+        String auth=platformToken();
+        if(!auth.isEmpty())request.header("Authorization","Bearer "+auth);
+        else if(server.equals(getSharedPreferences("intercom",MODE_PRIVATE).getString("platform_origin",""))){transport="请登录平台";render();return;}
+        socket = client.newWebSocket(request.build(), new WebSocketListener() {
             @Override public void onOpen(WebSocket ws, Response response) { main.post(() -> {
                 if (socket != ws || !running) return;
                 log("安全信令已连接"); send("register", null, null, null); send("ice_request", null, null, null);
@@ -342,7 +346,12 @@ public final class CallService extends Service implements AudioPeer.Listener {
                 if (socket == ws) log("连接失败：" + error.getClass().getSimpleName());
                 lost(ws);
             }); }
-            @Override public void onClosed(WebSocket ws, int code, String reason) { main.post(() -> lost(ws)); }
+            @Override public void onClosed(WebSocket ws, int code, String reason) { main.post(() -> {
+                if(code==1008&&!auth.isEmpty()&&ws==socket){
+                    if(auth.equals(platformToken()))getSharedPreferences("intercom",MODE_PRIVATE).edit().remove("platform_token").apply();
+                    disconnect();if(call.phase!=CallState.Phase.IDLE)end("平台登录已失效",false);transport="请重新登录平台";render();
+                }else lost(ws);
+            }); }
         });
     }
     private void lost(WebSocket ws) {
@@ -375,7 +384,7 @@ public final class CallService extends Service implements AudioPeer.Listener {
         if ("connected".equals(type)) return;
         if ("register_response".equals(type)) {
             groupClaims=json.optInt("version")>=3;
-            if(json.optInt("version")>=2)send("alert_history",device,null,null);
+            if(json.optInt("version")>=2&&platformToken().isEmpty())send("alert_history",device,null,null);
             registered = true; transport = "服务已连接"; message = "可以呼叫，或等待设备来电"; log("客户端注册成功"); render(); return;
         }
         if ("ice_response".equals(type)) {
@@ -385,7 +394,7 @@ public final class CallService extends Service implements AudioPeer.Listener {
             render(); return;
         }
         if ("error".equals(type)) { message = json.optString("data", "服务器错误"); log(message); render(); return; }
-        if (!device.equals(from)) return;
+        if (platformToken().isEmpty()? !device.equals(from) : !from.matches("[A-Za-z0-9_-]{1,32}")) return;
         if("alert_history".equals(type)){
             JSONArray rows=json.optJSONArray("data");if(rows!=null){callAlerts=rows;alertHistoryReady=true;storeAlerts();render();}return;
         }
@@ -432,6 +441,7 @@ public final class CallService extends Service implements AudioPeer.Listener {
         }
         render();
     }
+    private String platformToken(){return PlatformActivity.token(getSharedPreferences("intercom",MODE_PRIVATE),server);}
     private void incomingUi() {
         if (call.phase != CallState.Phase.INCOMING) return;
         message = "ESP32 请求通话";

@@ -2,6 +2,7 @@ package com.youkong.voiceintercom;
 
 /** Ages use Android's monotonic clock; zero, unknown and expired are distinct. */
 final class TelemetryState {
+    enum Sensing { WAITING, STALE, PAUSED, UNCLASSIFIED, VITALS, ABSENT, STILL, MOVING, PRESENT }
     String model = "";
     boolean socketOpen;
     long receivedMono, serverAge = -1, rxAge = -1, breathAge = -1, heartAge = -1, distanceAge = -1;
@@ -30,6 +31,19 @@ final class TelemetryState {
         return radarLive(now) && fieldAge >= 0 && fieldAge + serverAge + elapsed(now) < 12000;
     }
     boolean vitals() { return "r60abd1".equals(model); }
+    Sensing sensing(long now, boolean callActive) {
+        if (callActive) return Sensing.PAUSED;
+        if (!radarLive(now)) return reportId > 0 ? Sensing.STALE : Sensing.WAITING;
+        switch (targetState(now)) {
+            case "absent": return Sensing.ABSENT;
+            case "still": return Sensing.STILL;
+            case "moving": return Sensing.MOVING;
+            case "present": return Sensing.PRESENT;
+            default:
+                return vitals() && ((breath > 0 && fresh(breathAge, now)) || (heart > 0 && fresh(heartAge, now)))
+                        ? Sensing.VITALS : Sensing.UNCLASSIFIED;
+        }
+    }
     String targetState(long now) {
         if (!radarLive(now)) return "unknown";
         if (presence == 0) return "absent";
