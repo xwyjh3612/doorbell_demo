@@ -3,12 +3,14 @@ import fs from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {createSocket} from 'node:dgram';
+import {dirname, join, resolve} from 'node:path';
 import {DeviceReceiveTrend} from './rtp-trend.mjs';
 import {MediaRecovery,RECOVERY_WINDOW_MS,deviceReceiveRate,edgeJitterBuffer} from './media-recovery.mjs';
 import {bounded,recoverPage} from './browser-health.mjs';
 import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
 import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial} from './edge-call-evidence.mjs';
+import {openEdgeUdpTrace} from './edge-udp-trace.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
@@ -56,7 +58,10 @@ const mark=async()=>(await logs()).at(-1)||'';
 const since=async a=>(await logs()).filter(l=>l>a);
 const command=async command=>{const r=await fetch(bridge,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command}),signal:AbortSignal.timeout(2500)});assert(r.ok,'Serial bridge rejected command');};
 const until=async (f, label, ms=12000)=>{for(let end=Date.now()+ms;Date.now()<end;){const v=await f();if(v)return v;await sleep(130);}throw Error(label);};
-const edge=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--no-proxy-server','--mute-audio','--use-file-for-fake-audio-capture='+process.env.VOICE_TEST_SILENT_AUDIO]});
+const edgeUdpTrace=process.env.VOICE_TEST_REPORT && existsSync(join(dirname(dirname(resolve(path))),'edge-udp-trace'))
+ ? await openEdgeUdpTrace(path).catch(error=>{report.edgeUdpTrace={status:'error',reason:error.message};return null;}) : null;
+if(edgeUdpTrace) report.edgeUdpTrace={status:'capturing'};
+const edge=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--no-proxy-server','--mute-audio','--use-file-for-fake-audio-capture='+process.env.VOICE_TEST_SILENT_AUDIO,...(edgeUdpTrace?.args??[])]});
 const ff=edgeOnly?edge:await firefox.launch({headless:true,firefoxUserPrefs:{'media.navigator.streams.fake':true,'media.navigator.permission.disabled':true,...(tracePort?{'media.peerconnection.ice.loopback':true}:{})}});
 const clients=[];
 const state=c=>evalPage(c,()=>({status:document.querySelector('#callStatus').textContent,peer:pc?.connectionState??'none',ice:pc?.iceConnectionState??'none',answer:!document.querySelector('#btnAnswer').disabled,hangup:!document.querySelector('#btnHangup').disabled}));
@@ -213,6 +218,8 @@ async function steadyCall(c,a){
  }else{await dial(c);await answerIncoming(a,c);}
  const started=await linked(c,a), samples=[];
  report.current.samples=samples;
+ const deviceMediaSamples=edgeUdpTrace ? [] : null;
+ if(deviceMediaSamples) Object.assign(report.current,{mediaStartedAtMs:started,deviceMediaSamples});
  const turnEvents=report.current.turnEvents=[];
  const deviceReceiveTrend=new DeviceReceiveTrend();
  let lastSerial=a, previous, lastRx=0, lastTx=0, lastDevice=0;
@@ -245,6 +252,7 @@ async function steadyCall(c,a){
     tx:rows.filter(r=>r.type==='outbound-rtp'&&Number.isFinite(r.packetsSent)).map(r=>({id:r.id,n:r.packetsSent,bytes:r.bytesSent,t:r.timestamp}))};
   })]);
   const lines=serialRead.status==='fulfilled'?serialRead.value:[];
+  if(deviceMediaSamples) deviceMediaSamples.push(...lines.filter(line=>/^\S+ (?:esp> )?I \(\d+\) webrtc: (?:Send A:|USB_RX_DIAG )/.test(line)));
   for(const line of lines)if(turnChannelEvent.test(line)&&turnEvents.length<48)turnEvents.push(line);
   const point=browserRead.status==='fulfilled'?browserRead.value:{error:String(browserRead.reason).split('\n')[0]};
   const lastMedia=lines.findLast(l=>audio.test(l));
@@ -369,6 +377,9 @@ async function run(name,fn){
  if(report.current.mediaSetup)result.mediaSetup=report.current.mediaSetup;
  if(report.current.turnEvents)result.turnEvents=report.current.turnEvents;
  if(report.current.recovery)result.recovery=report.current.recovery;
+ if(report.current.mediaStartedAtMs) Object.assign(result,{
+  mediaStartedAtMs:report.current.mediaStartedAtMs,deviceMediaSamples:report.current.deviceMediaSamples,
+ });
  result.durationMs=Date.now()-t;
  const lines=await since(a);
  const match=report.current.offerMatch;
@@ -586,6 +597,9 @@ try {
 } finally {
  await Promise.allSettled([...new Set([edge,ff])].map(browser=>browser.close()));
  traceSocket?.close();traceUp?.close();
- report.finished=new Date().toISOString();delete report.current;await save();
+ report.finished=new Date().toISOString();
+ if(edgeUdpTrace) report.edgeUdpTrace=await edgeUdpTrace.finish([...report.rounds,report.current,report.maintenanceStop])
+  .catch(error=>({status:'error',reason:error.message}));
+ delete report.current;await save();
  console.log('DONE',report.rounds.filter(r=>r.pass).length,'/',report.rounds.length,path);
 }

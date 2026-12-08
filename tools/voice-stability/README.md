@@ -25,6 +25,8 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 Edge 长测也记录浏览器报告的缓冲目标、最小缓冲和播放加减速计数（由浏览器提供时），用于区分包已到达但仍在等待播放，与浏览器主动提高缓冲目标。失败阈值仍按实际缓冲时间判断。
 
+排查 4G 收音延迟时，可在监督程序的状态目录创建 `edge-udp-trace` 文件。下一批 Edge 拨测会在关闭浏览器后导出 `edge-turn-udp.json`，记录长通话期间 TURN UDP 3478 的到达和发送时间、套接字与报文长度，不保存音频。报告同时保留主板的音频帧、RNDIS 和 UDP 原始采样。用报告中的 `mediaStartedAtMs` 加采样的 `atMs` 对齐 Edge 的两份记录，比较 UDP 到达节奏与 RTP 收包、播放缓冲。它测的是 Edge 的 UDP 套接字，不能单独区分中继与 4G 链路。移除标记后后续批次停止采集。
+
 修复验收用 `python tools/voice-stability/verify_usb_regressions.py` 查看。只计当前固件哈希的记录：App 和 Edge 各方向的长通话分别连续通过三批，每通至少 30 分钟；App 呼出握手、三端呼入、设备呼出抢接和交叉后重拨分别连续通过十批。同批重复只计一次，复现失败后该场景从零开始。旧报告没有固件哈希的留作排查证据，不计入新版本验收。
 
 通知入队失败可在 `build/voice-stability/queue.log` 查看原因。如果 Codex CLI 因本地 daemon 已运行而拒绝嵌入式连接，监督程序会用 `--remote unix://` 重试一次。超时或其他结果不明的失败不会自动重发，以免产生重复会话消息。
