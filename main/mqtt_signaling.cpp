@@ -13,6 +13,9 @@
 #include "esp_heap_caps.h"
 #endif
 #include "cJSON.h"
+#if !CONFIG_VOICE_WIFI_TRANSPORT
+#include "mqtt_offer_recovery.h"
+#endif
 #include "esp_log.h"
 #include "media_lib_os.h"
 #include "esp_peer_signaling.h"
@@ -621,8 +624,6 @@ static void handle_speaker_control(const cJSON *json)
 
 static void mqtt_message_handler(const std::string& topic, const std::string& payload)
 {
-    ESP_LOGI(TAG, "MQTT SUB [%s]: %s", topic.c_str(), payload.c_str());
-    
     // Only handle messages from device topic
     char expected_topic[128];
     get_down_topic(expected_topic, sizeof(expected_topic));
@@ -631,7 +632,18 @@ static void mqtt_message_handler(const std::string& topic, const std::string& pa
         return;
     }
 
+#if CONFIG_VOICE_WIFI_TRANSPORT
     cJSON *json = cJSON_Parse(payload.c_str());
+    ESP_LOGI(TAG, "MQTT SUB [%s]: %s", topic.c_str(), payload.c_str());
+#else
+    cJSON *json = parse_complete_mqtt_json(payload);
+    std::string ordered;
+    if (!json) {
+        json = recover_ml307_offer(payload, app_config_get()->device_id, ordered);
+        if (json) ESP_LOGW(TAG, "Recovered reordered ML307 MQTT offer (%u bytes)", (unsigned)payload.size());
+    }
+    ESP_LOGI(TAG, "MQTT SUB [%s]: %s", topic.c_str(), (json && !ordered.empty() ? ordered : payload).c_str());
+#endif
     if (!json) {
         ESP_LOGE(TAG, "Failed to parse JSON");
         return;

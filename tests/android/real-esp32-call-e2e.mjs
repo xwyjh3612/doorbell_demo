@@ -26,6 +26,7 @@ const consoleUrl = process.env.VOICE_TEST_CONSOLE || 'http://127.0.0.1:18889';
 const output = process.env.VOICE_TEST_OUTPUT || 'build/real-esp32-e2e';
 const browserModule = process.env.VOICE_TEST_PLAYWRIGHT;
 const checkWake = args.includes('--background-and-screen-off');
+const rejectOnly = args.includes('--reject-only');
 const reportPath = process.env.VOICE_TEST_REPORT;
 const stopFile = process.env.VOICE_TEST_STOP_FILE;
 const serial = process.env.VOICE_TEST_SERIAL || 'emulator-5556';
@@ -271,7 +272,9 @@ try {
     if (initial.includes('text="挂断通话"')) await click('挂断通话');
     await command('cmd close'); await waitUi('待机'); await pause(1500);
     await finish();
-    await runCalls(appVersion, androidApi);
+    if (rejectOnly) await runDeviceReject();
+    else await runCalls();
+    await finishRun(appVersion, androidApi);
   }
 } catch (error) {
   report.phase = stopping() ? 'stopped' : 'interrupted';
@@ -290,7 +293,16 @@ try {
   await save();
 }
 
-async function runCalls(appVersion, androidApi) {
+async function runDeviceReject() {
+  await begin('设备拒接 App 呼叫');
+  const after = await anchor();
+  await click('呼叫设备'); await waitLog(/Offer cached, waiting for user/, after); await command('cmd reject');
+  await waitUi('待机'); await waitLog(/Rejecting call from/, after);
+  results.push({ scenario: 'esp32-rejects-app', passed: true });
+  await finish();
+}
+
+async function runCalls() {
   await begin(`设备呼出，通话 ${durationFor('device')} 秒`);
   let after = await anchor();
   await command('cmd ring'); await waitUi('设备来电'); await click('接听来电');
@@ -389,12 +401,7 @@ async function runCalls(appVersion, androidApi) {
   }
   await pause(2500);
 
-  await begin('设备拒接 App 呼叫');
-  after = await anchor();
-  await click('呼叫设备'); await waitLog(/Offer cached, waiting for user/, after); await command('cmd reject');
-  await waitUi('待机'); await waitLog(/Rejecting call from/, after);
-  results.push({ scenario: 'esp32-rejects-app', passed: true });
-  await finish();
+  await runDeviceReject();
   await pause(1500);
 
   await begin('挂断和拒接后重拨');
@@ -460,7 +467,9 @@ async function runCalls(appVersion, androidApi) {
     await reopen();
     await finish();
   }
+}
 
+async function finishRun(appVersion, androidApi) {
   const failures = report.rounds.filter(round => !round.pass).map(({name, reason}) => ({name, reason}));
   const passed = failures.length === 0;
   await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed, device, startedAt, completedAt: new Date().toISOString(),

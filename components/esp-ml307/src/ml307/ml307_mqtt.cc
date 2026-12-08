@@ -1,4 +1,5 @@
 #include "ml307_mqtt.h"
+#include <algorithm>
 #include <esp_log.h>
 
 static const char *TAG = "Ml307Mqtt";
@@ -12,6 +13,11 @@ Ml307Mqtt::Ml307Mqtt(std::shared_ptr<AtUart> at_uart, int mqtt_id) : at_uart_(at
 }
 
 void Ml307Mqtt::HandleUrc(const std::string& command, const std::vector<AtArgumentValue>& arguments) {
+        using Type = AtArgumentValue::Type;
+        if (command == "FIFO_OVERFLOW") {
+            message_payload_.clear();
+            return;
+        }
         if (command != "MQTTURC" && command != "MQTTSTATE" && command != "MATREADY") return;
         // Callbacks may be installed concurrently with UART reception. Copy
         // them under a separate mutex; invoke outside it. They must not issue
@@ -31,10 +37,11 @@ void Ml307Mqtt::HandleUrc(const std::string& command, const std::vector<AtArgume
             if (connected_.exchange(false) && disconnected_callback) disconnected_callback();
             xEventGroupClearBits(event_group_handle_, MQTT_CONNECTED_EVENT | MQTT_INITIALIZED_EVENT);
             xEventGroupSetBits(event_group_handle_, MQTT_DISCONNECTED_EVENT);
-        } else if (command == "MQTTURC" && arguments.size() >= 2) {
+        } else if (command == "MQTTURC" && arguments.size() >= 2 && arguments[1].type == Type::Int) {
             if (arguments[1].int_value == mqtt_id_) {
                 auto type = arguments[0].string_value;
-                if (type == "conn" && arguments.size() >= 3) {
+                if (type == "conn" && arguments.size() >= 3 && arguments[2].type == Type::Int) {
+                    message_payload_.clear();
                     int error_code = arguments[2].int_value;
                     last_error_ = error_code;  // Store error code
                     if (error_code == 0) {
@@ -60,16 +67,50 @@ void Ml307Mqtt::HandleUrc(const std::string& command, const std::vector<AtArgume
                         }
                     }
                 } else if (type == "suback") {
-                } else if (type == "publish" && arguments.size() >= 7) {
-                    auto topic = arguments[3].string_value;
-                    if (arguments[4].int_value == arguments[5].int_value) {
+                } else if (type == "drop") {
+                    message_payload_.clear();
+                } else if (type == "publish") {
+                    if (arguments.size() != 7 || arguments[2].type != Type::Int ||
+                        arguments[3].type != Type::String || arguments[4].type != Type::Int ||
+                        arguments[5].type != Type::Int) {
+                        message_payload_.clear();
+                        return;
+                    }
+                    const auto &topic = arguments[3].string_value;
+                    const int mid = arguments[2].int_value;
+                    const int total = arguments[4].int_value;
+                    const int length = arguments[5].int_value;
+                    const auto &hex = arguments[6].string_value;
+                    if (mid < 0 || mid > 65535 || total < 0 || total > 65536 || length < 0 ||
+                        length > total || (length == 0 && total != 0) ||
+                        hex.size() != 2 * static_cast<size_t>(length) ||
+                        !std::all_of(hex.begin(), hex.end(), [](char c) {
+                            return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+                        })) {
+                        message_payload_.clear();
+                        ESP_LOGW(TAG, "Discarded invalid MQTT publish fragment (mid=%d total=%d length=%d)", mid, total, length);
+                        return;
+                    }
+                    if (total == length) {
                         if (message_callback) {
-                            message_callback(topic, at_uart_->DecodeHex(arguments[6].string_value));
+                            message_callback(topic, at_uart_->DecodeHex(hex));
                         }
                     } else {
-                        message_payload_.append(at_uart_->DecodeHex(arguments[6].string_value));
-                        if (message_payload_.size() >= arguments[4].int_value && message_callback) {
-                            message_callback(topic, message_payload_);
+                        if (message_payload_.empty() || message_id_ != mid || message_topic_ != topic ||
+                            message_length_ != static_cast<size_t>(total)) {
+                            message_payload_.clear();
+                            message_topic_ = topic;
+                            message_id_ = mid;
+                            message_length_ = total;
+                        }
+                        if (message_payload_.size() + length > message_length_) {
+                            message_payload_.clear();
+                            ESP_LOGW(TAG, "Discarded oversized MQTT publish assembly (mid=%d total=%d)", mid, total);
+                            return;
+                        }
+                        message_payload_.append(at_uart_->DecodeHex(hex));
+                        if (message_payload_.size() == message_length_) {
+                            if (message_callback) message_callback(topic, message_payload_);
                             message_payload_.clear();
                         }
                     }
@@ -77,7 +118,7 @@ void Ml307Mqtt::HandleUrc(const std::string& command, const std::vector<AtArgume
                     ESP_LOGI(TAG, "unhandled MQTT event: %s", type.c_str());
                 }
             }
-        } else if (command == "MQTTSTATE" && arguments.size() == 1) {
+        } else if (command == "MQTTSTATE" && arguments.size() == 1 && arguments[0].type == Type::Int) {
             connected_ = arguments[0].int_value == 2;
             xEventGroupSetBits(event_group_handle_, MQTT_INITIALIZED_EVENT);
         }

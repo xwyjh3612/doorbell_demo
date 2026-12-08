@@ -9,6 +9,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -35,8 +36,10 @@ unsigned xEventGroupWaitBits(EventGroupHandle_t group, unsigned mask, bool clear
     return bits & mask;
 }
 struct AtArgumentValue {
+    enum class Type { String, Int, Double };
     int int_value = 0;
     std::string string_value;
+    Type type = string_value.empty() ? Type::Int : Type::String;
 };
 using UrcCallback = std::function<void(const std::string&, const std::vector<AtArgumentValue>&)>;
 struct AtUart {
@@ -72,11 +75,18 @@ struct AtUart {
         if (command.starts_with("AT+MQTTPUB")) last_publish.assign(data, size);
         return SendCommand(command, timeout);
     }
-    std::string DecodeHex(const std::string& data) { return data; }
+    std::string DecodeHex(const std::string& data) {
+        std::string decoded;
+        for (size_t i = 0; i < data.size(); i += 2) {
+            decoded += static_cast<char>(std::stoi(data.substr(i, 2), nullptr, 16));
+        }
+        return decoded;
+    }
 };
 #include "mqtt_interface_under_test.inc"
 #include "mqtt_client_header_under_test.inc"
 #include "mqtt_client_under_test.inc"
+#include "mqtt_offer_recovery.h"
 
 struct app_config_t {
     std::string mqtt_host = "broker.invalid", mqtt_user = "test-client", mqtt_password = "test-user", device_id="test-device";
@@ -150,6 +160,86 @@ static void drain() {
     }
 }
 
+static void verify_mqtt_offers(Mqtt *client, AtUart &uart) {
+    const std::string device = "123456789012";
+    const std::string topic = "test/voice/" + device + "/down";
+    const std::string head = R"({"data":")";
+    const std::string middle = R"(","from":"test-app","sdp":")";
+    const std::string tail = R"(","target":"123456789012","timestamp":1796753682,"type":"offer","valid":true})";
+    const size_t padding = (2987 - head.size() - middle.size() - tail.size()) / 2;
+    const std::string line = R"(v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=x-test:)";
+    const std::string sdp = line + std::string(padding - line.size(), 'x');
+    std::string offer = head + sdp + middle + sdp + tail;
+    if (offer.size() < 2987) offer.insert(offer.size() - 1, " ");
+    const auto prefix_size = size_t{470};
+    assert(offer.size() == 2987);
+
+    std::vector<std::pair<std::string, std::string>> delivered;
+    client->OnMessage([&](const std::string& t, const std::string& body) { delivered.emplace_back(t, body); });
+    const auto fragment = [&](std::string_view data, int total, int mid = 1, const std::string *other_topic = nullptr,
+                              int length_adjustment = 0) {
+        std::string hex;
+        for (unsigned char byte : data) {
+            hex += "0123456789ABCDEF"[byte >> 4];
+            hex += "0123456789ABCDEF"[byte & 15];
+        }
+        uart.emit("MQTTURC", {{0,"publish"},{0,{}},{mid,{}},{0,other_topic ? *other_topic : topic},
+            {total,{}},{static_cast<int>(data.size()) + length_adjustment,{}},{0,hex}});
+    };
+    const auto transmit = [&](const std::string &body, bool rotate) {
+        for (size_t offset = rotate ? prefix_size : 0; offset < body.size(); offset += prefix_size) {
+            fragment(std::string_view(body).substr(offset, prefix_size), static_cast<int>(body.size()));
+        }
+        if (rotate) fragment(std::string_view(body).substr(0, prefix_size), static_cast<int>(body.size()));
+    };
+    transmit(offer, false);
+    assert(delivered.size() == 1 && delivered.back().first == topic && delivered.back().second == offer);
+    cJSON *json = parse_complete_mqtt_json(delivered.back().second);
+    assert(cJSON_IsObject(json));
+    cJSON_Delete(json);
+    std::string ordered;
+    assert(!recover_ml307_offer(offer, device.c_str(), ordered));
+
+    transmit(offer, true);
+    assert(delivered.size() == 2);
+    const auto rotated = delivered.back().second;
+    assert(rotated == offer.substr(prefix_size) + offer.substr(0, prefix_size));
+    assert(!cJSON_Parse(rotated.c_str())); // The parser used by the failing firmware.
+    json = recover_ml307_offer(rotated, device.c_str(), ordered);
+    assert(json && ordered == offer);
+    assert(strcmp(cJSON_GetObjectItemCaseSensitive(json, "from")->valuestring, "test-app") == 0);
+    cJSON_Delete(json);
+
+    auto damaged = rotated;
+    damaged[0] = 'z';
+    assert(!recover_ml307_offer(damaged, device.c_str(), ordered)); // SDP copies disagree.
+    assert(!recover_ml307_offer(rotated.substr(0, rotated.size() - 40), device.c_str(), ordered));
+    assert(!recover_ml307_offer(rotated, "other-device", ordered));
+    assert(!parse_complete_mqtt_json(offer + R"({"type":"bye"})"));
+    assert(!parse_complete_mqtt_json(offer + std::string("\0junk", 5)));
+
+    // Never complete a message with fragments from another publication or a damaged line.
+    const auto other_topic = topic + "-other";
+    fragment("first", 10, 2);
+    fragment("other", 10, 3);
+    fragment("topic", 10, 3, &other_topic);
+    fragment("length", 11, 3, &other_topic);
+    fragment("wrong", 11, 3, &other_topic, 1);
+    fragment("extra", 11, 3, &other_topic);
+    fragment("overflow", 11, 3, &other_topic);
+    assert(delivered.size() == 2);
+    fragment("first", 10);
+    uart.emit("FIFO_OVERFLOW", {});
+    fragment("other", 10);
+    assert(delivered.size() == 2);
+    // A complete short message and the next full publish still arrive intact.
+    fragment("bye", 3);
+    transmit(offer, false);
+    assert(delivered.size() == 4 && delivered[2].second == "bye" && delivered.back().second == offer);
+    client->OnMessage({});
+    puts("PASS: ML307 offer rotation reproduced and recovered; mixed, malformed and incomplete messages rejected");
+}
+
 int main() {
     Network4g::connect_mqtt({},false);
     auto* client = Network4g::GetMqttInstance();
@@ -196,9 +286,10 @@ int main() {
     // The retained message callback still receives a subsequent incoming call.
     std::string payload;
     client->OnMessage([&](const std::string&, const std::string& body) { payload = body; });
-    uart->emit("MQTTURC", {{0,"publish"},{0,{}},{0,{}},{0,"down"},{5,{}},{5,{}},{0,"offer"}});
+    uart->emit("MQTTURC", {{0,"publish"},{0,{}},{0,{}},{0,"down"},{5,{}},{5,{}},{0,"6F66666572"}});
     assert(payload == "offer");
     puts("PASS: MQTT lifetime across 200 recoveries, concurrent readers, URC-only state, deferred callbacks and next offer");
+    verify_mqtt_offers(client, *uart);
 
     mqtt_sig_t wifi_signaling;
     g_mqtt_sig_handle = &wifi_signaling;

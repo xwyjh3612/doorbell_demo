@@ -223,8 +223,14 @@ for name, text, signature in (
 ):
     (output / name).write_text(production_function(text, signature), encoding="utf-8")
 mqtt_binary = output / ("test_mqtt_recovery.exe" if sys.platform == "win32" else "test_mqtt_recovery")
+json_dir = Path(idf) / "components/json/cJSON"
+json_object = output / "cjson.o"
+json_command = [compiler] + (["cc"] if Path(compiler).stem == "zig" else [])
+json_command += ["-DCJSON_HIDE_SYMBOLS", "-c", str(json_dir / "cJSON.c"), "-o", str(json_object)]
+subprocess.run(json_command, check=True, cwd=root)
 mqtt_command = ota_command[:2] if Path(compiler).stem == "zig" else ota_command[:1]
-mqtt_command += ["-std=c++20", "-I", str(output), str(root / "tests/host/test_mqtt_recovery.cpp"), "-o", str(mqtt_binary)]
+mqtt_command += ["-std=c++20", "-DCJSON_HIDE_SYMBOLS", "-I", str(output), "-I", str(root / "main"),
+                 "-I", str(json_dir), str(root / "tests/host/test_mqtt_recovery.cpp"), str(json_object), "-o", str(mqtt_binary)]
 if sys.platform != "win32": mqtt_command.append("-pthread")
 subprocess.run(mqtt_command, check=True, cwd=root)
 subprocess.run([str(mqtt_binary)], check=True, cwd=root, timeout=30)

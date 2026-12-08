@@ -40,6 +40,9 @@ private:
     std::atomic<bool> connected_{false};
     EventGroupHandle_t event_group_handle_;
     std::string message_payload_;
+    std::string message_topic_;
+    int message_id_ = 0;
+    size_t message_length_ = 0;
     std::atomic<int> last_error_{0};
     bool platform_tls_ = false;
     std::mutex callback_mutex_;
