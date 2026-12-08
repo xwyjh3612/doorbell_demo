@@ -167,7 +167,7 @@ static void verify_mqtt_offers(Mqtt *client, AtUart &uart) {
     const std::string middle = R"(","from":"test-app","sdp":")";
     const std::string tail = R"(","target":"123456789012","timestamp":1796753682,"type":"offer","valid":true})";
     const size_t padding = (2987 - head.size() - middle.size() - tail.size()) / 2;
-    const std::string line = R"(v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=x-test:)";
+    const std::string line = R"(v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=x-test:\"fixture\":)";
     const std::string sdp = line + std::string(padding - line.size(), 'x');
     std::string offer = head + sdp + middle + sdp + tail;
     if (offer.size() < 2987) offer.insert(offer.size() - 1, " ");
@@ -186,13 +186,17 @@ static void verify_mqtt_offers(Mqtt *client, AtUart &uart) {
         uart.emit("MQTTURC", {{0,"publish"},{0,{}},{mid,{}},{0,other_topic ? *other_topic : topic},
             {total,{}},{static_cast<int>(data.size()) + length_adjustment,{}},{0,hex}});
     };
-    const auto transmit = [&](const std::string &body, bool rotate) {
-        for (size_t offset = rotate ? prefix_size : 0; offset < body.size(); offset += prefix_size) {
-            fragment(std::string_view(body).substr(offset, prefix_size), static_cast<int>(body.size()));
+    const auto transmit = [&](const std::string &body, size_t delayed = std::string::npos) {
+        std::string_view late;
+        for (size_t offset = 0; offset < body.size();) {
+            const auto chunk = std::string_view(body).substr(offset, offset ? 512 : prefix_size);
+            if (offset == delayed) late = chunk;
+            else fragment(chunk, static_cast<int>(body.size()));
+            offset += chunk.size();
         }
-        if (rotate) fragment(std::string_view(body).substr(0, prefix_size), static_cast<int>(body.size()));
+        if (!late.empty()) fragment(late, static_cast<int>(body.size()));
     };
-    transmit(offer, false);
+    transmit(offer);
     assert(delivered.size() == 1 && delivered.back().first == topic && delivered.back().second == offer);
     cJSON *json = parse_complete_mqtt_json(delivered.back().second);
     assert(cJSON_IsObject(json));
@@ -200,7 +204,7 @@ static void verify_mqtt_offers(Mqtt *client, AtUart &uart) {
     std::string ordered;
     assert(!recover_ml307_offer(offer, device.c_str(), ordered));
 
-    transmit(offer, true);
+    transmit(offer, 0);
     assert(delivered.size() == 2);
     const auto rotated = delivered.back().second;
     assert(rotated == offer.substr(prefix_size) + offer.substr(0, prefix_size));
@@ -218,6 +222,29 @@ static void verify_mqtt_offers(Mqtt *client, AtUart &uart) {
     assert(!parse_complete_mqtt_json(offer + R"({"type":"bye"})"));
     assert(!parse_complete_mqtt_json(offer + std::string("\0junk", 5)));
 
+    // One 512-byte URC from either SDP copy can arrive after the closing brace.
+    for (const auto offset : {prefix_size, prefix_size + 3 * 512}) {
+        transmit(offer, offset);
+        const auto shifted = delivered.back().second;
+        const auto incomplete = offer.substr(0, offset) + offer.substr(offset + 512);
+        assert(shifted == incomplete + offer.substr(offset, 512));
+        assert(!parse_complete_mqtt_json(shifted));
+        json = cJSON_Parse(shifted.c_str());
+        assert(json && strcmp(cJSON_GetObjectItem(json, "data")->valuestring,
+                              cJSON_GetObjectItem(json, "sdp")->valuestring) != 0);
+        cJSON_Delete(json);
+        json = recover_ml307_offer(shifted, device.c_str(), ordered);
+        assert(json && ordered == offer);
+        cJSON_Delete(json);
+
+        auto corrupt_tail = shifted;
+        corrupt_tail.back() = 'z';
+        assert(!recover_ml307_offer(corrupt_tail, device.c_str(), ordered));
+        assert(!recover_ml307_offer(incomplete, device.c_str(), ordered));
+        assert(!recover_ml307_offer(offer + offer.substr(offset, 512), device.c_str(), ordered));
+        assert(!recover_ml307_offer(shifted, "other-device", ordered));
+    }
+
     // Never complete a message with fragments from another publication or a damaged line.
     const auto other_topic = topic + "-other";
     fragment("first", 10, 2);
@@ -227,17 +254,17 @@ static void verify_mqtt_offers(Mqtt *client, AtUart &uart) {
     fragment("wrong", 11, 3, &other_topic, 1);
     fragment("extra", 11, 3, &other_topic);
     fragment("overflow", 11, 3, &other_topic);
-    assert(delivered.size() == 2);
+    assert(delivered.size() == 4);
     fragment("first", 10);
     uart.emit("FIFO_OVERFLOW", {});
     fragment("other", 10);
-    assert(delivered.size() == 2);
+    assert(delivered.size() == 4);
     // A complete short message and the next full publish still arrive intact.
     fragment("bye", 3);
-    transmit(offer, false);
-    assert(delivered.size() == 4 && delivered[2].second == "bye" && delivered.back().second == offer);
+    transmit(offer);
+    assert(delivered.size() == 6 && delivered[4].second == "bye" && delivered.back().second == offer);
     client->OnMessage({});
-    puts("PASS: ML307 offer rotation reproduced and recovered; mixed, malformed and incomplete messages rejected");
+    puts("PASS: ML307 opening and interior offer fragments recovered; mixed, extra, malformed and incomplete fragments rejected");
 }
 
 int main() {
