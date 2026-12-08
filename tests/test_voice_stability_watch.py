@@ -82,6 +82,24 @@ class SerialMaintenanceTest(unittest.TestCase):
         self.assertEqual(len(self.watch.state['issues']), 1)
         self.assertEqual(self.watch.state['verified'], 0)
 
+    def test_sim_reconnect_is_quiet_only_after_the_test_worker_exits(self):
+        self.watch.maintenance = True
+        self.watch.proc = object()
+        link_loss = 'VOICE_USB_LINK: USB interface lost IP/link'
+        self.poll(108, connected=True, lines=[watch_module.stamp(106) + ' ' + link_loss])
+        self.assertEqual([i['reason'] for i in self.watch.state['issues']], [link_loss])
+
+        self.watch.proc = None
+        reconnect = [watch_module.stamp(116) + ' network_4g: 网络状态: 已断开',
+                     watch_module.stamp(117) + ' ' + link_loss]
+        self.poll(118, connected=True, lines=reconnect)
+        self.watch.maintenance = False
+        self.poll(120, connected=True, lines=reconnect)
+        self.assertEqual([i['reason'] for i in self.watch.state['issues']], [link_loss])
+        self.assertEqual(self.watch.state['issues'][0]['count'], 1)
+        self.poll(125, connected=True, lines=[watch_module.stamp(124) + ' ' + link_loss])
+        self.assertEqual(self.watch.state['issues'][0]['count'], 2)
+
     def test_crash_during_maintenance_and_reboot_outside_still_alert(self):
         self.watch.maintenance = True
         brownout = watch_module.stamp(106) + ' Brownout detector was triggered'

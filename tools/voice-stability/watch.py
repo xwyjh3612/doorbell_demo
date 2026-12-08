@@ -30,7 +30,8 @@ MAX_GAP = 90
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
 RESET_BANNER = re.compile(r'\brst:0x')
 CRASH = re.compile(r'Guru Meditation|Brownout detector|Interrupt wdt timeout|Entering gdb stub')
-FAULT = re.compile(r'Ringbuffer.*full|Cannot start peer worker|Failed to allocate memory|Error create task.*afe_open|VOICE_AFE: start result=-|网络状态: 已断开|wifi:state:.*-> init|USB interface lost IP/link')
+FAULT = re.compile(r'Ringbuffer.*full|Cannot start peer worker|Failed to allocate memory|Error create task.*afe_open|VOICE_AFE: start result=-')
+LINK_FAULT = re.compile(r'网络状态: 已断开|wifi:state:.*-> init|USB interface lost IP/link')
 
 
 def stamp(value=None):
@@ -79,7 +80,8 @@ def concise(text):
 
 
 def serial_fault(line, planned=False):
-    return CRASH.search(line) or FAULT.search(line) or (not planned and RESET_BANNER.search(line))
+    return CRASH.search(line) or FAULT.search(line) or (
+        not planned and (LINK_FAULT.search(line) or RESET_BANNER.search(line)))
 
 
 def failure_reasons(report):
