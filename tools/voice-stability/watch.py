@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 import hashlib
+from http.client import HTTPException
 import json
 import msvcrt
 import os
@@ -11,7 +12,7 @@ import re
 import subprocess
 import sys
 import time
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
 import uuid
 
 
@@ -25,6 +26,8 @@ STATUS_PAGE = 'http://127.0.0.1:18891/#stability'
 MODE_LABELS = {'soak': '连续拨测', 'idle': '计划空闲观察', 'recheck': '间隔后复测',
                'maintenance': '维护暂停', 'adopt': '等待当前批次完成'}
 BRIDGE = 'http://127.0.0.1:18892/'
+# Keep loopback on the PC and use the same direct route as the Edge dialer.
+open_direct = build_opener(ProxyHandler({})).open
 POLL = 8
 MAX_GAP = 90
 CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
@@ -270,7 +273,7 @@ class Watch:
         if planned and not self.serial_paused:
             self.reset()
         try:
-            with urlopen(BRIDGE, timeout=3) as response:
+            with open_direct(BRIDGE, timeout=3) as response:
                 data = json.load(response)
             for line in data.get('lines', []):
                 parts = line.split(' ', 1)
@@ -284,16 +287,19 @@ class Watch:
                 if len(parts) > 1 and serial_fault(parts[1], planned):
                     self.reset()
                     self.issue('ESP32 串口', re.sub(r'^\w \(\d+\) ', '', parts[1]), self.report_path)
-            self.online = bool(data.get('connected')) and now - self.serial_cursor < 30
-        except (OSError, ValueError):
+            connected = bool(data.get('connected'))
+            self.online = connected and now - self.serial_cursor < 30
+            detail = '设备没有新串口日志' if connected else '串口桥未连接设备'
+        except (OSError, ValueError, HTTPException) as error:
             self.online = False
+            detail = f'本机串口桥请求失败：{concise(error)}'
         if self.online or planned or self.serial_paused:
             # Give the bridge the normal recovery window after maintenance.
             self.last_console = now
             self.outage = False
         elif now - self.last_console >= 30 and not self.outage:
             self.reset()
-            self.issue('测试环境', 'COM13 连接或设备日志中断超过 30 秒', self.report_path)
+            self.issue('测试环境', f'COM13 监测中断超过 30 秒（{detail}）', self.report_path)
             self.outage = True
         self.serial_paused = planned
 
@@ -302,8 +308,11 @@ class Watch:
         firmware = image.read_text(encoding='utf-8-sig').strip() if image.is_file() else self.args.firmware
         if not re.fullmatch(r'[0-9a-fA-F]{64}', firmware):
             raise ValueError('firmware.sha256 must contain the flashed image SHA-256')
-        with urlopen(WEB, timeout=8) as response:
-            web = hashlib.sha256(response.read()).hexdigest()
+        try:
+            with open_direct(WEB, timeout=8) as response:
+                web = hashlib.sha256(response.read()).hexdigest()
+        except (OSError, HTTPException) as error:
+            raise OSError(f'无法读取线上网页：{concise(error)}') from error
         changed = bool(self.web_version) and (web != self.web_version or firmware != self.firmware)
         self.web_version, self.firmware = web, firmware
         self.revision = f'{firmware}:{web}'
@@ -379,13 +388,15 @@ class Watch:
             self.issue('测试进程', '该批未完成全部场景（' + report.get('phase', '没有报告') + '）', self.report_path)
         try:
             changed = False if adopted else self.update_versions()
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
             changed = True
+            self.issue('测试环境', f'版本核对失败：{concise(error)}', self.report_path)
+        else:
+            if changed:
+                self.issue('测试环境', '网页或固件版本发生变化', self.report_path)
         good = not adopted and not self.invalid and clean_batch(report, changed)
         finished = epoch(report['finished']) if report.get('finished') else now
         started = epoch(report['started']) if report.get('started') else finished
-        if changed:
-            self.issue('测试环境', '网页或固件版本发生变化，或无法核对线上版本', self.report_path)
         transition(self.state, good, started, finished, self.args.hours * 3600, self.args.pause_hours * 3600)
         self.state['last_batch'] = dict(at=stamp(finished), good=bool(good), report=str(self.report_path),
                                         phase=report.get('phase'), adopted=adopted, client=self.client)

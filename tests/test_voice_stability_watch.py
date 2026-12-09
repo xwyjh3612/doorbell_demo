@@ -1,13 +1,20 @@
 import importlib.util
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import URLError
+from urllib.request import build_opener
 
 
 if sys.platform != 'win32':
@@ -45,12 +52,12 @@ class SerialMaintenanceTest(unittest.TestCase):
 
     def poll(self, now, *, connected=False, lines=()):
         response = io.StringIO(json.dumps({'connected': connected, 'lines': lines}))
-        with patch.object(watch_module, 'urlopen', return_value=response):
+        with patch.object(watch_module, 'open_direct', return_value=response):
             self.watch.poll_console(now)
 
     def test_planned_bridge_stop_is_offline_without_an_alert(self):
         self.watch.maintenance = True
-        with patch.object(watch_module, 'urlopen', side_effect=ConnectionRefusedError):
+        with patch.object(watch_module, 'open_direct', side_effect=ConnectionRefusedError):
             for now in (108, 140, 240):
                 self.watch.poll_console(now)
         self.assertFalse(self.watch.online)
@@ -109,6 +116,62 @@ class SerialMaintenanceTest(unittest.TestCase):
         self.poll(118, connected=True, lines=[reboot])
         self.assertEqual([i['reason'] for i in self.watch.state['issues']],
                          ['Brownout detector was triggered', 'rst:0x1 (POWERON)'])
+
+
+class EnvironmentProbeTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.watch = watch_module.Watch(SimpleNamespace(
+            state_dir=Path(directory.name), adopt=None, firmware='a' * 64, review_minutes=60,
+            hours=48, pause_hours=3, android_serial=None, thread=None, long_minutes=30))
+        self.addCleanup(self.watch.lock.close)
+
+    def test_dead_proxy_does_not_block_serial_or_web_probe(self):
+        page = b'version under test'
+        bridge = json.dumps({'connected': True, 'lines': [watch_module.stamp(101) + ' test log']}).encode()
+
+        class Source(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(bridge if self.path == '/bridge' else page)
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Source) as server, socket.socket() as dead_proxy:
+            dead_proxy.bind(('127.0.0.1', 0))  # No listener, just like a stopped local proxy.
+            proxy = f'http://127.0.0.1:{dead_proxy.getsockname()[1]}'
+            base = f'http://127.0.0.1:{server.server_port}'
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with patch.dict(os.environ, {'http_proxy': proxy, 'no_proxy': ''}), patch.multiple(
+                        watch_module, BRIDGE=base + '/bridge', WEB=base + '/page'):
+                    with self.assertRaises(URLError) as failure:
+                        build_opener().open(watch_module.WEB, timeout=3)
+                    self.assertIsInstance(failure.exception.reason, ConnectionRefusedError)
+                    self.watch.poll_console(103)
+                    self.assertTrue(self.watch.online)
+                    self.assertEqual(self.watch.serial_cursor, 101)
+                    self.watch.update_versions()
+                    self.assertEqual(self.watch.web_version, sha256(page).hexdigest())
+            finally:
+                server.shutdown()
+                worker.join(5)
+
+    def test_unreadable_version_does_not_count_as_a_change_or_a_pass(self):
+        self.watch.seen = 0
+        self.watch.state['verified'] = 7200
+        report = {'phase': 'complete', 'rounds': [{'name': 'Edge 呼入', 'pass': True}]}
+        with patch.object(watch_module, 'open_direct', side_effect=ConnectionRefusedError('refused')):
+            self.watch.complete(report, 200)
+        self.assertTrue(report['rounds'][0]['pass'])
+        self.assertFalse(self.watch.state['last_batch']['good'])
+        self.assertEqual(self.watch.state['verified'], 0)
+        self.assertEqual([i['reason'] for i in self.watch.state['issues']],
+                         ['版本核对失败：无法读取线上网页：refused'])
 
 
 class QueueDeliveryTest(unittest.TestCase):

@@ -19,6 +19,8 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 需要每 25 分钟汇报一次时，在启动命令加 `--review-minutes 25 --report-every-review`。开机观察期没有新测试结果或异常时，只更新状态页。复测开始后恢复定时汇报，复测结果和新异常仍会发送。关闭 `--report-every-review` 后，只通知新异常。
 
+监督程序直连本机串口桥，核对线上网页版本时也和 Edge 使用相同的直连路径。哈希变化和读取失败会分别提示；无法核对版本的批次不计入连续通过时间。
+
 4G USB 压测使用独立目录，例如 `--state-dir build/voice-stability-usb-48h --transport usb --hours 48`。本地状态页用相同路径启动：`server.py --stability-dir build/voice-stability-usb-48h`。先从串口确认 RNDIS 已拿到 IP 且模组数据拨号成功；通话时以 `WebRTC media transport: USB RNDIS` 日志确认媒体路径。MQTT 信令仍走 AT。
 
 半小时长测达到收包停滞或延迟失败阈值后，保留原失败判定，最多再观察 5 分钟。报告的 `recovery` 记录收包速率恢复、延迟先回到 1 秒以内及随后回到 250 毫秒以内的时间（从判定失败起算，连续两次采样达标），也记录再次超过 1 秒的次数。`finalDelay` 提供最后一次采样、报警后观察期的峰值、末尾 30 秒的中位数、90 分位数和最高值，以及结束前是否有至少 30 秒连续低于 1 秒的证据。Edge 用收音缓冲，设备用相对通话时钟的媒体时间差。`null` 表示观察内未确认；通话自行结束或维护停止时，观察会提前退出。App 完成恢复观察，或观察期间远端发送挂断且媒体已关闭时，确认设备和 App 都回到待机再继续本批剩余用例；原用例仍记失败。
