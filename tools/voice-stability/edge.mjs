@@ -31,7 +31,7 @@ const edgeOnly=process.env.VOICE_TEST_EDGE_ONLY==='1';
 const stopOnPanic=process.env.VOICE_TEST_STOP_ON_PANIC==='1';
 if (process.env.VOICE_TEST_FIRMWARE) report.firmwareSha256=process.env.VOICE_TEST_FIRMWARE;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const evalPage=(c,fn)=>bounded(c.page.evaluate(fn),`${c.name} 页面没有在时限内回应`);
+const evalPage=(c,fn,arg)=>bounded(c.page.evaluate(fn,arg),`${c.name} 页面没有在时限内回应`);
 let traceSocket, traceUp, tracePort;
 if(process.env.VOICE_TEST_TRACE_RTP==='1'){
  traceUp=createSocket('udp4');traceSocket=createSocket('udp4');
@@ -231,7 +231,7 @@ async function steadyCall(c,a){
    throw recovery.finish(elapsed,recoveryLeft<0?'window-ended':'stopped');
   }
   if(stopping())throw new MaintenanceStop();
-  const [serialRead, browserRead]=await Promise.allSettled([since(lastSerial),evalPage(c,async()=>{
+  const [serialRead, browserRead]=await Promise.allSettled([since(lastSerial),evalPage(c,async(trace)=>{
    const pageState={visibility:document.visibilityState,discarded:document.wasDiscarded===true,events:window.__voiceLifecycle?.slice(-10)};
    const peer=pc;
    if(!peer)return {state:'none',...pageState};
@@ -239,18 +239,24 @@ async function steadyCall(c,a){
    const rows=[...(await peer.getStats()).values()];
    const transport=rows.find(r=>r.type==='transport');
    const pair=rows.find(r=>r.id===transport?.selectedCandidatePairId);
+   const local=rows.find(r=>r.id===pair?.localCandidateId),remote=rows.find(r=>r.id===pair?.remoteCandidateId);
+   const relayEndpoint=r=>r?.candidateType==='relay'&&r.address&&r.port
+    ? {address:r.address,port:r.port,protocol:r.relayProtocol??r.protocol} : undefined;
+   const stream=r=>trace&&(r.kind??r.mediaType)==='audio'
+    ? {ssrc:r.ssrc,payloadType:rows.find(c=>c.id===r.codecId)?.payloadType} : {};
    return {...pageState,state:pc===peer?state:'replaced',ice,transport:transport?.dtlsState,
     transportCounters: transport&&{rx:transport.packetsReceived,tx:transport.packetsSent,rxBytes:transport.bytesReceived,txBytes:transport.bytesSent},
     path:pair&&{id:pair.id,rx:pair.packetsReceived,tx:pair.packetsSent,rxBytes:pair.bytesReceived,txBytes:pair.bytesSent,
      rtt:pair.currentRoundTripTime,stunResponses:pair.responsesReceived,stunRequests:pair.requestsReceived,
-     local:rows.find(r=>r.id===pair.localCandidateId)?.candidateType,remote:rows.find(r=>r.id===pair.remoteCandidateId)?.candidateType},
+     local:local?.candidateType,remote:remote?.candidateType,
+     ...(trace?{localRelay:relayEndpoint(local),remoteRelay:relayEndpoint(remote)}:{})},
     remoteRtcp:rows.filter(r=>r.type==='remote-inbound-rtp').map(r=>({id:r.id,lost:r.packetsLost,jitter:r.jitter,rtt:r.roundTripTime})),
-    rx:rows.filter(r=>r.type==='inbound-rtp'&&Number.isFinite(r.packetsReceived)).map(r=>({id:r.id,n:r.packetsReceived,bytes:r.bytesReceived,t:r.timestamp,
+    rx:rows.filter(r=>r.type==='inbound-rtp'&&Number.isFinite(r.packetsReceived)).map(r=>({id:r.id,n:r.packetsReceived,bytes:r.bytesReceived,t:r.timestamp,...stream(r),
      lost:r.packetsLost,discarded:r.packetsDiscarded,jitter:r.jitter,buffer:r.jitterBufferDelay,
      bufferTarget:r.jitterBufferTargetDelay,bufferMinimum:r.jitterBufferMinimumDelay,emitted:r.jitterBufferEmittedCount,
      concealed:r.concealedSamples,accelerated:r.removedSamplesForAcceleration,decelerated:r.insertedSamplesForDeceleration})),
-    tx:rows.filter(r=>r.type==='outbound-rtp'&&Number.isFinite(r.packetsSent)).map(r=>({id:r.id,n:r.packetsSent,bytes:r.bytesSent,t:r.timestamp}))};
-  })]);
+    tx:rows.filter(r=>r.type==='outbound-rtp'&&Number.isFinite(r.packetsSent)).map(r=>({id:r.id,n:r.packetsSent,bytes:r.bytesSent,t:r.timestamp,...stream(r)}))};
+  },Boolean(edgeUdpTrace))]);
   const lines=serialRead.status==='fulfilled'?serialRead.value:[];
   if(deviceMediaSamples) deviceMediaSamples.push(...lines.filter(line=>/^\S+ (?:esp> )?I \(\d+\) webrtc: (?:Send A:|USB_RX_DIAG )/.test(line)));
   for(const line of lines)if(turnChannelEvent.test(line)&&turnEvents.length<48)turnEvents.push(line);

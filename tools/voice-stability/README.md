@@ -29,6 +29,20 @@ Edge 长测也记录浏览器报告的缓冲目标、最小缓冲和播放加减
 
 排查 4G 收音延迟时，可在监督程序的状态目录创建 `edge-udp-trace` 文件。下一批 Edge 拨测会在关闭浏览器后导出 `edge-turn-udp.json`，记录长通话期间 TURN UDP 3478 的到达和发送时间、套接字与报文长度，不保存音频。报告同时保留主板的音频帧、RNDIS 和 UDP 原始采样。用报告中的 `mediaStartedAtMs` 加采样的 `atMs` 对齐 Edge 的两份记录，比较 UDP 到达节奏与 RTP 收包、播放缓冲。它测的是 Edge 的 UDP 套接字，不能单独区分中继与 4G 链路。移除标记后后续批次停止采集。
 
+需要定位中继前后哪一段开始延迟时，在同一通电话中对照原生 TURN 与网页兼容中继的出入口。长通话的 `current.samples` 和结束后的 `rounds[].samples` 在上述标记开启时提供 `rx` / `tx` 的 `ssrc` 和 `payloadType`，以及选中路径里的中继分配端口 `path.localRelay` / `path.remoteRelay`。分配端口用于确认是哪一次呼叫；实际抓包四元组需要在各中继主机上核对，尤其是 NAT 后的临时源端口。先比较同一方向，例如用 Edge `rx` 的 SSRC 对比发往 Edge 的音频。
+
+在有授权的 Linux 中继上运行 `turn-rtp-timing.py capture`，以 `--leg 名称 源IPv4:端口 目的IPv4:端口` 指定该方向的入口和出口。以下四元组和 SSRC 仅示例：
+
+```sh
+python3 turn-rtp-timing.py capture --interface eth0 --seconds 2100 --ssrc 6 --pt 111 \
+  --leg compat-in 192.0.2.10:3478 192.0.2.20:50000 \
+  --leg compat-out 192.0.2.20:3478 192.0.2.30:61000 > compat.json
+python3 turn-rtp-timing.py compare native.json compat.json \
+  --path native-in native-out compat-in compat-out --alarm-utc 2026-12-09T11:38:16+08:00
+```
+
+Linux 端通过 `tcpdump` 按四元组、SSRC 和负载类型过滤，只采 58 字节的以太网至固定 RTP 包头，导出的 JSON 只有时间、序号和 RTP 时间戳。对照工具比较各点同一对连续包的到达间隔，时钟有固定偏差也能比较；按报警时间筛选时需核对采样主机和测试机时钟。若原生 TURN 入口已有收包空档，继续向主板 USB 和 4G 链路排查；首个新增空档在某个中继的入口与出口之间时，查该中继主机；中继出口正常而 Edge 套接字断流时，查出口到 Edge 的路径。当前只支持未分片的 IPv4 TURN ChannelData；采样丢包、包对不全或没复现均不能作为排除依据。
+
 修复验收用 `python tools/voice-stability/verify_usb_regressions.py` 查看。只计当前固件哈希的记录：App 和 Edge 各方向的长通话分别连续通过三批，每通至少 30 分钟；App 呼出握手、三端呼入、设备呼出抢接和交叉后重拨分别连续通过十批。同批重复只计一次，复现失败后该场景从零开始。旧报告没有固件哈希的留作排查证据，不计入新版本验收。
 
 通知入队失败可在 `build/voice-stability/queue.log` 查看原因。如果 Codex CLI 因本地 daemon 已运行而拒绝嵌入式连接，监督程序会用 `--remote unix://` 重试一次。超时或其他结果不明的失败不会自动重发，以免产生重复会话消息。
