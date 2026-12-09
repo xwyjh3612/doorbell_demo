@@ -39,6 +39,55 @@ test('Edge reports relay failure before emitting an offer or waiting on ESP32', 
   }
 });
 
+test('Edge requests one fresh allocation before calling when public TURN gives it a private relay', {timeout: 15000}, async () => {
+  const browser = await chromium.launch({channel:'msedge',headless:true});
+  try {
+    const page = await browser.newPage();
+    const source = await readFile(new URL('../audio_server/src/main/resources/static/index2.html', import.meta.url), 'utf8');
+    const url = 'https://voice.2811.top/index2.html?device=local-test';
+    await page.route('**/*', r => r.request().url() === url
+      ? r.fulfill({body:source,contentType:'text/html; charset=utf-8'}) : r.abort());
+    await page.routeWebSocket(() => true, () => {});
+    await page.goto(url);
+    const [recovered, unavailable] = await page.evaluate(async () => {
+      initLocalStream = async () => {};
+      iceServers = [{urls:'turn:turn.vcall.75prc.cn:3478'}];
+      async function dialWith(addresses) {
+        let attempts = 0;
+        let closed = 0;
+        const sent = [];
+        sendSignaling = message => sent.push(message);
+        createPeerConnection = async () => {
+          const address = addresses[attempts++];
+          if (!address) throw new Error('Unexpected extra allocation');
+          const sdp = `v=0\r\nm=audio 49026 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 ${address}\r\na=candidate:0 1 udp 58269695 ${address} 49026 typ relay\r\n`;
+          pc = Object.assign(new EventTarget(), {
+            createOffer: async () => ({type:'offer',sdp}),
+            async setLocalDescription(description) { this.localDescription = description; },
+            iceGatheringState:'complete', close:() => { closed++; },
+          });
+          return pc;
+        };
+        await startCall();
+        const result = {attempts, closed, sent, status:document.querySelector('#callStatus').textContent};
+        closeCall();
+        return result;
+      }
+      return [await dialWith(['172.17.145.129','139.129.34.198']), await dialWith(['172.17.145.129','172.17.145.129'])];
+    });
+    assert.equal(recovered.attempts, 2);
+    assert.equal(recovered.closed, 1);
+    assert.deepEqual(recovered.sent.map(m => m.type), ['offer']);
+    assert.match(recovered.sent[0].sdp, /^c=IN IP4 139\.129\.34\.198\r?$/m);
+    assert.equal(unavailable.attempts, 2);
+    assert.equal(unavailable.closed, 2);
+    assert.deepEqual(unavailable.sent, []);
+    assert.match(unavailable.status, /中继只返回了非公网地址/);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a wedged renderer fails the original click but cannot contaminate the next case', {timeout: 25000}, async () => {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {

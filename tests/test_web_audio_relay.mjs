@@ -13,6 +13,8 @@ const {audioRelayDescription, voiceOnlyRemoteSdp, gatherRelayDescription} = sand
 
 const rtcp = 'a=candidate:0 2 UDP 92217342 192.0.2.10 50002 typ relay raddr 0.0.0.0 rport 0';
 const rtp = 'a=candidate:0 1 UDP 92217343 192.0.2.10 50001 typ relay raddr 0.0.0.0 rport 0';
+const privateRelay = rtp.replace('192.0.2.10 50001', '172.17.145.129 49026');
+const publicRelay = rtp.replace('192.0.2.10', '139.129.34.198');
 const makeSdp = (port, ...lines) => ['v=0', `m=audio ${port} UDP/TLS/RTP/SAVPF 109`, 'a=rtcp-mux', ...lines, ''].join('\r\n');
 
 test('keeps only the advertised audio MID in a voice-only device reply', () => {
@@ -54,6 +56,19 @@ test('a relay in video, in inactive audio, or on the wrong transport cannot sati
   assert.equal(audioRelayDescription(makeSdp(9, rtcp, 'm=video 50001 UDP/TLS/RTP/SAVPF 96', rtp)), null);
   assert.equal(audioRelayDescription(makeSdp(0, rtp)), null);
   assert.equal(audioRelayDescription(makeSdp(9, rtp.replace(' UDP ', ' TCP '))), null);
+});
+
+test('waits for a public relay, then replaces the discarded default endpoint in the offer', async () => {
+  const privateSdp = makeSdp(49026, privateRelay).replace('a=rtcp-mux', 'c=IN IP4 172.17.145.129\r\na=rtcp-mux');
+  assert.equal(audioRelayDescription(privateSdp), privateSdp, 'LAN deployments may use private TURN');
+  const peer = sandbox.pc = new GatheringPeer(privateSdp);
+  const result = gatherRelayDescription(peer, {type:'offer'}, new AbortController().signal, true);
+  let settled = false;
+  result.then(() => { settled = true; });
+  await new Promise(setImmediate);
+  assert.equal(settled, false);
+  peer.candidate(privateSdp + publicRelay + '\r\n');
+  assert.equal(await result, makeSdp(50001, publicRelay).replace('a=rtcp-mux', 'c=IN IP4 139.129.34.198\r\na=rtcp-mux'));
 });
 
 test('does not send a broken offer if gathering completes with only an RTCP relay', async () => {

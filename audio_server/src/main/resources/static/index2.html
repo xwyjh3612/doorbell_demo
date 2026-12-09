@@ -609,7 +609,7 @@
       // 4. 创建并发送answer
       log('info', '开始创建answer SDP');
       const answer = await peer.createAnswer();
-      const description = await gatherRelayDescription(peer, answer, signal);
+      const description = await gatherRelayDescription(peer, answer, signal, Boolean(browserCompatTurn(iceServers)));
       signal.throwIfAborted();
       log('success', '本地answer SDP创建成功');
 
@@ -777,9 +777,21 @@
     const signal = callOperation.signal;
     try {
       await initLocalStream(signal);
-      const peer = await createPeerConnection(signal);
-      const offer = await peer.createOffer();
-      const description = await gatherRelayDescription(peer, offer, signal);
+      let peer = await createPeerConnection(signal);
+      const publicRelayOnly = Boolean(browserCompatTurn(iceServers));
+      const gatherOffer = async () => gatherRelayDescription(peer, await peer.createOffer(), signal, publicRelayOnly);
+      let description;
+      try {
+        description = await gatherOffer();
+      } catch (error) {
+        if (!(error instanceof UnusablePublicRelayError) || signal.aborted || pc !== peer) throw error;
+        // No offer has been sent. Use a fresh TURN allocation without ringing the device twice.
+        pc = null;
+        peer.close();
+        log('warn', '中继只返回了非公网地址，正在重新申请');
+        peer = await createPeerConnection(signal);
+        description = await gatherOffer();
+      }
       signal.throwIfAborted();
 
       // 发送ESP32格式的offer信令（使用data字段传输SDP）
@@ -1127,22 +1139,53 @@
     getIceServers().catch(error => log('error', error.message));
   }
 
-  function audioRelayDescription(sdp) {
+  function audioRelayDescription(sdp, publicRelayOnly = false) {
     if (!sdp) return null;
     const nextLine = sdp.includes('\r\n') ? '\r\n' : '\n';
-    let audio = false;
     let hasRtpRelay = false;
-    const lines = sdp.split(nextLine).filter(line => {
-      if (line.startsWith('m=')) audio = /^m=audio\s+[1-9]\d*\s/.test(line);
-      if (!audio || !line.startsWith('a=candidate:')) return true;
-      // Firefox can gather the component 2 (RTCP) relay first. Audio and
-      // RTCP are multiplexed on component 1 in this voice-only session.
-      const candidate = /^a=candidate:\S+\s+(\d+)\s+(\S+)\s+\d+\s+\S+\s+[1-9]\d*\s+typ\s+(\S+)/i.exec(line);
-      if (!candidate || candidate[1] !== '1') return false;
-      if (candidate[2].toLowerCase() === 'udp' && candidate[3].toLowerCase() === 'relay') hasRtpRelay = true;
-      return true;
+    const sections = sdp.split(/^(?=m=)/m).map(section => {
+      if (!/^m=audio\s+[1-9]\d*\s/.test(section)) return section;
+      let relay;
+      let removedRelay = false;
+      const lines = section.split(nextLine).filter(line => {
+        if (!line.startsWith('a=candidate:')) return true;
+        // Audio and RTCP share component 1. Firefox can gather component 2 first.
+        const candidate = /^a=candidate:\S+\s+(\d+)\s+(\S+)\s+\d+\s+(\S+)\s+([1-9]\d*)\s+typ\s+(\S+)/i.exec(line);
+        if (!candidate || candidate[1] !== '1') return false;
+        const [, , protocol, address, port, type] = candidate;
+        if (type.toLowerCase() === 'relay') {
+          if (publicRelayOnly && !isPublicRelayIPv4(address)) {
+            removedRelay = true;
+            return false;
+          }
+          if (protocol.toLowerCase() === 'udp') relay ??= {address, port};
+        }
+        return true;
+      });
+      if (relay) {
+        hasRtpRelay = true;
+        if (removedRelay) {
+          // The SDP default can still name the relay just removed from the candidate list.
+          lines[0] = lines[0].replace(/^(m=audio\s+)\d+/, (_, prefix) => prefix + relay.port);
+          const connection = `c=IN IP4 ${relay.address}`;
+          const index = lines.findIndex(line => line.startsWith('c='));
+          if (index >= 0) lines[index] = connection;
+          else lines.splice(lines[1]?.startsWith('i=') ? 2 : 1, 0, connection);
+        }
+      }
+      return lines.join(nextLine);
     });
-    return hasRtpRelay ? lines.join(nextLine) : null;
+    return hasRtpRelay ? sections.join('') : null;
+  }
+
+  function isPublicRelayIPv4(address) {
+    const octets = address.split('.');
+    if (octets.length !== 4 || octets.some(part => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return false;
+    const [a, b, c] = octets.map(Number);
+    return a > 0 && a < 224 && a !== 10 && a !== 127 &&
+      !(a === 100 && b >= 64 && b <= 127) && !(a === 169 && b === 254) &&
+      !(a === 172 && b >= 16 && b <= 31) && !(a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) &&
+      !(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) && !(a === 203 && b === 0 && c === 113);
   }
 
   function voiceOnlyRemoteSdp(sdp) {
@@ -1158,13 +1201,15 @@
       ? 'a=group:BUNDLE ' + mid : line).join(separator);
   }
 
-  async function gatherRelayDescription(peer, description, signal) {
+  class UnusablePublicRelayError extends Error {}
+
+  async function gatherRelayDescription(peer, description, signal, publicRelayOnly = false) {
     signal.throwIfAborted();
     await peer.setLocalDescription(description);
     signal.throwIfAborted();
     return await new Promise((resolve, reject) => {
       const check = () => {
-        const sdp = audioRelayDescription(peer.localDescription?.sdp);
+        const sdp = audioRelayDescription(peer.localDescription?.sdp, publicRelayOnly);
         if (pc === peer && sdp) finish(sdp);
         else if (peer.iceGatheringState === 'complete') finish();
       };
@@ -1176,6 +1221,9 @@
         signal.removeEventListener('abort', abort);
         if (signal.aborted) reject(signal.reason);
         else if (sdp) resolve(sdp);
+        else if (publicRelayOnly && audioRelayDescription(peer.localDescription?.sdp)) {
+          reject(new UnusablePublicRelayError('中继只返回了非公网地址'));
+        }
         else reject(new Error('没有取得可用的中继地址'));
       };
       const timer = setTimeout(() => finish(), 8000);
