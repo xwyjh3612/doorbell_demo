@@ -81,10 +81,11 @@ static QueueHandle_t mqtt_messages;
 struct MqttMessage {
     std::string topic;
     std::string payload;
+    Mqtt::FragmentOffsets fragments;
     enum class Kind { Message, Connected, Disconnected } kind = Kind::Message;
 };
 
-static void mqtt_message_handler(const std::string& topic, const std::string& payload);
+static void mqtt_message_handler(const std::string& topic, const std::string& payload, const Mqtt::FragmentOffsets& fragments);
 static void mqtt_connection_handler(bool connected);
 
 static void mqtt_message_task(void *param)
@@ -94,7 +95,7 @@ static void mqtt_message_task(void *param)
         MqttMessage *message = NULL;
         if (xQueueReceive(mqtt_messages, &message, portMAX_DELAY) == pdPASS) {
             if (message->kind == MqttMessage::Kind::Message) {
-                mqtt_message_handler(message->topic, message->payload);
+                mqtt_message_handler(message->topic, message->payload, message->fragments);
             } else {
                 mqtt_connection_handler(message->kind == MqttMessage::Kind::Connected);
             }
@@ -127,9 +128,9 @@ static bool init_mqtt_message_queue(void)
     return true;
 }
 
-static void dispatch_mqtt_message(const std::string& topic, const std::string& payload)
+static void dispatch_mqtt_message(const std::string& topic, const std::string& payload, const Mqtt::FragmentOffsets& fragments)
 {
-    MqttMessage *message = new (std::nothrow) MqttMessage{topic, payload};
+    MqttMessage *message = new (std::nothrow) MqttMessage{topic, payload, fragments};
     if (!message || !mqtt_messages || xQueueSend(mqtt_messages, &message, 0) != pdPASS) {
         delete message;
         ESP_LOGE(TAG, "MQTT 消息队列不可用或已满");
@@ -139,7 +140,7 @@ static void dispatch_mqtt_message(const std::string& topic, const std::string& p
 static void dispatch_mqtt_connection(bool connected)
 {
     MqttMessage *message = new (std::nothrow) MqttMessage{
-        {}, {}, connected ? MqttMessage::Kind::Connected : MqttMessage::Kind::Disconnected};
+        {}, {}, {}, connected ? MqttMessage::Kind::Connected : MqttMessage::Kind::Disconnected};
     if (!message || !mqtt_messages || xQueueSend(mqtt_messages, &message, 0) != pdPASS) {
         delete message;
         ESP_LOGE(TAG, "MQTT连接事件队列不可用或已满");
@@ -622,7 +623,7 @@ static void handle_speaker_control(const cJSON *json)
     mqtt->Publish(topic, response, 1);
 }
 
-static void mqtt_message_handler(const std::string& topic, const std::string& payload)
+static void mqtt_message_handler(const std::string& topic, const std::string& payload, const Mqtt::FragmentOffsets& fragments)
 {
     // Only handle messages from device topic
     char expected_topic[128];
@@ -633,13 +634,14 @@ static void mqtt_message_handler(const std::string& topic, const std::string& pa
     }
 
 #if CONFIG_VOICE_WIFI_TRANSPORT
+    (void)fragments;
     cJSON *json = cJSON_Parse(payload.c_str());
     ESP_LOGI(TAG, "MQTT SUB [%s]: %s", topic.c_str(), payload.c_str());
 #else
     cJSON *json = parse_complete_mqtt_json(payload);
     std::string ordered;
     if (!json) {
-        json = recover_ml307_offer(payload, app_config_get()->device_id, ordered);
+        json = recover_ml307_offer(payload, fragments, app_config_get()->device_id, ordered);
         if (json) ESP_LOGW(TAG, "Recovered reordered ML307 MQTT offer (%u bytes)", (unsigned)payload.size());
     }
     ESP_LOGI(TAG, "MQTT SUB [%s]: %s", topic.c_str(), (json && !ordered.empty() ? ordered : payload).c_str());
@@ -939,10 +941,10 @@ static void setup_mqtt_callbacks(void)
         dispatch_mqtt_connection(false);
     });
 
-    //mqtt->OnMessage(mqtt_message_handler);
-    
-    mqtt->OnMessage([](const std::string& topic,const std::string& payload){
-        if(!voice_server_management_message(topic,payload)&&VoiceSignaling::SignalingAvailable())dispatch_mqtt_message(topic,payload);
+    mqtt->OnMessageWithFragments([](const std::string& topic, const std::string& payload, const Mqtt::FragmentOffsets& fragments) {
+        if (!voice_server_management_message(topic, payload) && VoiceSignaling::SignalingAvailable()) {
+            dispatch_mqtt_message(topic, payload, fragments);
+        }
     });
 
     

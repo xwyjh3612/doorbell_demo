@@ -113,6 +113,7 @@ namespace Network4g {
 
 struct MqttMessage {
     std::string topic, payload;
+    Mqtt::FragmentOffsets fragments;
     enum class Kind { Message, Connected, Disconnected } kind = Kind::Message;
 };
 static std::deque<MqttMessage*> queued;
@@ -133,7 +134,7 @@ void mqtt_sig_restart() {
     ++restarts;
     assert(Network4g::GetMqttInstance()->Subscribe("down", 1));
 }
-void dispatch_mqtt_message(const std::string&, const std::string&) {}
+void dispatch_mqtt_message(const std::string&, const std::string&, const Mqtt::FragmentOffsets&) {}
 bool voice_server_management_message(const std::string&,const std::string&){return false;}
 #include "mqtt_connection_dispatch_under_test.inc"
 namespace VoiceSignaling = Network4g;
@@ -174,8 +175,14 @@ static void verify_mqtt_offers(Mqtt *client, AtUart &uart) {
     const auto prefix_size = size_t{470};
     assert(offer.size() == 2987);
 
-    std::vector<std::pair<std::string, std::string>> delivered;
-    client->OnMessage([&](const std::string& t, const std::string& body) { delivered.emplace_back(t, body); });
+    struct Publication {
+        std::string topic, body;
+        Mqtt::FragmentOffsets fragments;
+    };
+    std::vector<Publication> delivered;
+    client->OnMessageWithFragments([&](const std::string& t, const std::string& body, const Mqtt::FragmentOffsets& parts) {
+        delivered.push_back({t, body, parts});
+    });
     const auto fragment = [&](std::string_view data, int total, int mid = 1, const std::string *other_topic = nullptr,
                               int length_adjustment = 0) {
         std::string hex;
@@ -197,52 +204,66 @@ static void verify_mqtt_offers(Mqtt *client, AtUart &uart) {
         if (!late.empty()) fragment(late, static_cast<int>(body.size()));
     };
     transmit(offer);
-    assert(delivered.size() == 1 && delivered.back().first == topic && delivered.back().second == offer);
-    cJSON *json = parse_complete_mqtt_json(delivered.back().second);
+    assert(delivered.size() == 1 && delivered.back().topic == topic && delivered.back().body == offer);
+    const auto normal = delivered.back();
+    assert(normal.fragments == (Mqtt::FragmentOffsets{0, 470, 982, 1494, 2006, 2518}));
+    cJSON *json = parse_complete_mqtt_json(normal.body);
     assert(cJSON_IsObject(json));
     cJSON_Delete(json);
     std::string ordered;
-    assert(!recover_ml307_offer(offer, device.c_str(), ordered));
+    assert(!recover_ml307_offer(offer, normal.fragments, device.c_str(), ordered));
 
     transmit(offer, 0);
     assert(delivered.size() == 2);
-    const auto rotated = delivered.back().second;
+    const auto rotated = delivered.back().body;
+    const auto rotated_parts = delivered.back().fragments;
     assert(rotated == offer.substr(prefix_size) + offer.substr(0, prefix_size));
+    assert(rotated_parts == (Mqtt::FragmentOffsets{0, 512, 1024, 1536, 2048, 2517}));
     assert(!cJSON_Parse(rotated.c_str())); // The parser used by the failing firmware.
-    json = recover_ml307_offer(rotated, device.c_str(), ordered);
+    json = recover_ml307_offer(rotated, rotated_parts, device.c_str(), ordered);
     assert(json && ordered == offer);
     assert(strcmp(cJSON_GetObjectItemCaseSensitive(json, "from")->valuestring, "test-app") == 0);
     cJSON_Delete(json);
 
     auto damaged = rotated;
     damaged[0] = 'z';
-    assert(!recover_ml307_offer(damaged, device.c_str(), ordered)); // SDP copies disagree.
-    assert(!recover_ml307_offer(rotated.substr(0, rotated.size() - 40), device.c_str(), ordered));
-    assert(!recover_ml307_offer(rotated, "other-device", ordered));
+    assert(!recover_ml307_offer(damaged, rotated_parts, device.c_str(), ordered)); // SDP copies disagree.
+    assert(!recover_ml307_offer(rotated.substr(0, rotated.size() - 40), rotated_parts, device.c_str(), ordered));
+    assert(!recover_ml307_offer(rotated, rotated_parts, "other-device", ordered));
+    assert(!recover_ml307_offer(rotated, {}, device.c_str(), ordered));
     assert(!parse_complete_mqtt_json(offer + R"({"type":"bye"})"));
     assert(!parse_complete_mqtt_json(offer + std::string("\0junk", 5)));
 
-    // One 512-byte URC from either SDP copy can arrive after the closing brace.
-    for (const auto offset : {prefix_size, prefix_size + 3 * 512}) {
+    // The delayed fragment can be inside either copy or span the JSON fields
+    // between the two copies, leaving an apparently valid but incomplete object.
+    for (const auto offset : {prefix_size, prefix_size + 512, prefix_size + 3 * 512}) {
         transmit(offer, offset);
-        const auto shifted = delivered.back().second;
+        const auto shifted = delivered.back().body;
+        const auto parts = delivered.back().fragments;
         const auto incomplete = offer.substr(0, offset) + offer.substr(offset + 512);
         assert(shifted == incomplete + offer.substr(offset, 512));
         assert(!parse_complete_mqtt_json(shifted));
         json = cJSON_Parse(shifted.c_str());
-        assert(json && strcmp(cJSON_GetObjectItem(json, "data")->valuestring,
-                              cJSON_GetObjectItem(json, "sdp")->valuestring) != 0);
+        assert(json && !is_ml307_recovered_offer(json, device.c_str()));
+        if (offset == prefix_size + 512) {
+            assert(!cJSON_GetObjectItem(json, "sdp"));
+            auto wrong_parts = parts;
+            ++wrong_parts[2];
+            assert(!recover_ml307_offer(shifted, wrong_parts, device.c_str(), ordered));
+        }
         cJSON_Delete(json);
-        json = recover_ml307_offer(shifted, device.c_str(), ordered);
+        json = recover_ml307_offer(shifted, parts, device.c_str(), ordered);
         assert(json && ordered == offer);
         cJSON_Delete(json);
 
         auto corrupt_tail = shifted;
         corrupt_tail.back() = 'z';
-        assert(!recover_ml307_offer(corrupt_tail, device.c_str(), ordered));
-        assert(!recover_ml307_offer(incomplete, device.c_str(), ordered));
-        assert(!recover_ml307_offer(offer + offer.substr(offset, 512), device.c_str(), ordered));
-        assert(!recover_ml307_offer(shifted, "other-device", ordered));
+        assert(!recover_ml307_offer(corrupt_tail, parts, device.c_str(), ordered));
+        assert(!recover_ml307_offer(incomplete, parts, device.c_str(), ordered));
+        auto extra_parts = normal.fragments;
+        extra_parts.push_back(offer.size());
+        assert(!recover_ml307_offer(offer + offer.substr(offset, 512), extra_parts, device.c_str(), ordered));
+        assert(!recover_ml307_offer(shifted, parts, "other-device", ordered));
     }
 
     // Never complete a message with fragments from another publication or a damaged line.
@@ -254,17 +275,17 @@ static void verify_mqtt_offers(Mqtt *client, AtUart &uart) {
     fragment("wrong", 11, 3, &other_topic, 1);
     fragment("extra", 11, 3, &other_topic);
     fragment("overflow", 11, 3, &other_topic);
-    assert(delivered.size() == 4);
+    assert(delivered.size() == 5);
     fragment("first", 10);
     uart.emit("FIFO_OVERFLOW", {});
     fragment("other", 10);
-    assert(delivered.size() == 4);
+    assert(delivered.size() == 5);
     // A complete short message and the next full publish still arrive intact.
     fragment("bye", 3);
     transmit(offer);
-    assert(delivered.size() == 6 && delivered[4].second == "bye" && delivered.back().second == offer);
+    assert(delivered.size() == 7 && delivered[5].body == "bye" && delivered[5].fragments.empty() && delivered.back().body == offer);
     client->OnMessage({});
-    puts("PASS: ML307 opening and interior offer fragments recovered; mixed, extra, malformed and incomplete fragments rejected");
+    puts("PASS: ML307 offer fragments recovered at recorded boundaries, including across SDP fields; invalid messages rejected");
 }
 
 int main() {

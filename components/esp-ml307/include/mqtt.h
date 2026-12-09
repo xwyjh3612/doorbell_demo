@@ -1,11 +1,15 @@
 #ifndef MQTT_INTERFACE_H
 #define MQTT_INTERFACE_H
 
+#include <cstddef>
 #include <string>
 #include <functional>
+#include <vector>
 
 class Mqtt {
 public:
+    using FragmentOffsets = std::vector<std::size_t>;
+    using FragmentedMessageCallback = std::function<void(const std::string&, const std::string&, const FragmentOffsets&)>;
     virtual ~Mqtt() {}
 
     void SetKeepAlive(int keep_alive_seconds) { keep_alive_seconds_ = keep_alive_seconds; }
@@ -20,6 +24,14 @@ public:
     virtual void OnConnected(std::function<void()> callback) { on_connected_callback_ = std::move(callback); }
     virtual void OnDisconnected(std::function<void()> callback) { on_disconnected_callback_ = std::move(callback); }
     virtual void OnMessage(std::function<void(const std::string& topic, const std::string& payload)> callback) { on_message_callback_ = std::move(callback); }
+    // Offsets in arrival order, including zero. An empty list means there is
+    // no complete set of fragment boundaries for this publication.
+    virtual void OnMessageWithFragments(FragmentedMessageCallback callback) {
+        if (!callback) return OnMessage({});
+        OnMessage([callback = std::move(callback)](const std::string& topic, const std::string& payload) {
+            callback(topic, payload, {});
+        });
+    }
     virtual void OnError(std::function<void(const std::string& error)> callback) { on_error_callback_ = std::move(callback); }
 
     // 获取最后一次错误码

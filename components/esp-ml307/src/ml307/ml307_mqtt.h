@@ -32,6 +32,7 @@ public:
     void OnConnected(std::function<void()> callback) override;
     void OnDisconnected(std::function<void()> callback) override;
     void OnMessage(std::function<void(const std::string&, const std::string&)> callback) override;
+    void OnMessageWithFragments(FragmentedMessageCallback callback) override;
     void OnError(std::function<void(const std::string&)> callback) override;
 
 private:
@@ -40,6 +41,8 @@ private:
     std::atomic<bool> connected_{false};
     EventGroupHandle_t event_group_handle_;
     std::string message_payload_;
+    FragmentOffsets message_fragment_offsets_;
+    FragmentedMessageCallback on_fragmented_message_callback_;
     std::string message_topic_;
     int message_id_ = 0;
     size_t message_length_ = 0;

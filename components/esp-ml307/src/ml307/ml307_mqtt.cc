@@ -3,6 +3,7 @@
 #include <esp_log.h>
 
 static const char *TAG = "Ml307Mqtt";
+static constexpr size_t kMaxFragmentOffsets = 32;
 
 Ml307Mqtt::Ml307Mqtt(std::shared_ptr<AtUart> at_uart, int mqtt_id) : at_uart_(at_uart), mqtt_id_(mqtt_id) {
     event_group_handle_ = xEventGroupCreate();
@@ -23,13 +24,13 @@ void Ml307Mqtt::HandleUrc(const std::string& command, const std::vector<AtArgume
         // them under a separate mutex; invoke outside it. They must not issue
         // AT commands on this receiver (AtUart still holds its callback lock).
         std::function<void()> connected_callback, disconnected_callback;
-        std::function<void(const std::string&, const std::string&)> message_callback;
+        FragmentedMessageCallback message_callback;
         std::function<void(const std::string&)> error_callback;
         {
             std::lock_guard<std::mutex> lock(callback_mutex_);
             connected_callback = on_connected_callback_;
             disconnected_callback = on_disconnected_callback_;
-            message_callback = on_message_callback_;
+            message_callback = on_fragmented_message_callback_;
             error_callback = on_error_callback_;
         }
         if (command == "MATREADY") {
@@ -93,12 +94,13 @@ void Ml307Mqtt::HandleUrc(const std::string& command, const std::vector<AtArgume
                     }
                     if (total == length) {
                         if (message_callback) {
-                            message_callback(topic, at_uart_->DecodeHex(hex));
+                            message_callback(topic, at_uart_->DecodeHex(hex), {});
                         }
                     } else {
                         if (message_payload_.empty() || message_id_ != mid || message_topic_ != topic ||
                             message_length_ != static_cast<size_t>(total)) {
                             message_payload_.clear();
+                            message_fragment_offsets_.clear();
                             message_topic_ = topic;
                             message_id_ = mid;
                             message_length_ = total;
@@ -108,9 +110,18 @@ void Ml307Mqtt::HandleUrc(const std::string& command, const std::vector<AtArgume
                             ESP_LOGW(TAG, "Discarded oversized MQTT publish assembly (mid=%d total=%d)", mid, total);
                             return;
                         }
+                        if (message_fragment_offsets_.size() < kMaxFragmentOffsets) {
+                            message_fragment_offsets_.push_back(message_payload_.size());
+                        }
                         message_payload_.append(at_uart_->DecodeHex(hex));
                         if (message_payload_.size() == message_length_) {
-                            if (message_callback) message_callback(topic, message_payload_);
+                            // If the boundary limit was reached, pass the body as
+                            // usual but do not offer a partial list for recovery.
+                            static const FragmentOffsets unknown;
+                            if (message_callback) {
+                                message_callback(topic, message_payload_, message_fragment_offsets_.size() < kMaxFragmentOffsets
+                                    ? message_fragment_offsets_ : unknown);
+                            }
                             message_payload_.clear();
                         }
                     }
@@ -237,8 +248,13 @@ void Ml307Mqtt::OnDisconnected(std::function<void()> callback) {
     on_disconnected_callback_ = std::move(callback);
 }
 void Ml307Mqtt::OnMessage(std::function<void(const std::string&, const std::string&)> callback) {
+    if (!callback) return OnMessageWithFragments({});
+    OnMessageWithFragments([callback = std::move(callback)](const std::string& topic, const std::string& payload,
+                                                           const FragmentOffsets&) { callback(topic, payload); });
+}
+void Ml307Mqtt::OnMessageWithFragments(FragmentedMessageCallback callback) {
     std::lock_guard<std::mutex> lock(callback_mutex_);
-    on_message_callback_ = std::move(callback);
+    on_fragmented_message_callback_ = std::move(callback);
 }
 void Ml307Mqtt::OnError(std::function<void(const std::string&)> callback) {
     std::lock_guard<std::mutex> lock(callback_mutex_);
