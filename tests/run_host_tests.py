@@ -156,6 +156,19 @@ role_command += ["-std=c++20", "-I", str(output), str(root / "tests/host/test_ou
 subprocess.run(role_command, check=True, cwd=root)
 subprocess.run([str(role_binary)], check=True, cwd=root, timeout=30)
 
+# Check both Wi-Fi boot orders using the production start and reconnect paths.
+ready_start = signaling_source.index("void mqtt_sig_restart(void)\n{")
+ready_end = signaling_source.index("\nstatic void setup_mqtt_callbacks(void)", ready_start)
+init_start = signaling_source.index("static int mqtt_signal_start(")
+init_end = signaling_source.index("\nstatic int mqtt_signal_send_msg(", init_start)
+(output / "wifi_mqtt_signaling_under_test.inc").write_text(
+    signaling_source[ready_start:ready_end] + "\n" + signaling_source[init_start:init_end], encoding="utf-8")
+ready_binary = output / ("test_wifi_mqtt_signaling_ready.exe" if sys.platform == "win32" else "test_wifi_mqtt_signaling_ready")
+ready_command = ota_command[:2] if Path(compiler).stem == "zig" else ota_command[:1]
+ready_command += ["-std=c++20", "-I", str(output), str(root / "tests/host/test_wifi_mqtt_signaling_ready.cpp"), "-o", str(ready_binary)]
+subprocess.run(ready_command, check=True, cwd=root)
+subprocess.run([str(ready_binary)], check=True, cwd=root, timeout=30)
+
 # The actual ICE delivery function must not reset an established peer on MQTT
 # recovery, or free the configuration strings retained by that peer.
 ice_start = signaling_source.index("static void mqtt_sig_apply_ice(")

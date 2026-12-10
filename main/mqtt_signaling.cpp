@@ -893,8 +893,19 @@ void mqtt_sig_restart(void)
         char topic[128];
         get_down_topic(topic, sizeof(topic));
         mqtt->Subscribe(topic, 1);
-        
+
+#if CONFIG_VOICE_WIFI_TRANSPORT
+        const bool notify_webrtc = !sg->signaling_ready && sg->cfg.on_connected;
+#endif
         sg->signaling_ready = true;
+#if CONFIG_VOICE_WIFI_TRANSPORT
+        // Wi-Fi MQTT can connect after signaling startup. Notify WebRTC once
+        // per signaling instance; repeated notifications can restart a peer.
+        if (notify_webrtc) {
+            ESP_LOGI(TAG, "Notifying WebRTC of first Wi-Fi MQTT connection");
+            sg->cfg.on_connected(sg->cfg.ctx);
+        }
+#endif
         ESP_LOGI(TAG, "MQTT signaling restarted, subscribed to %s", topic);
     }
 #if CONFIG_VOICE_WIFI_TRANSPORT
