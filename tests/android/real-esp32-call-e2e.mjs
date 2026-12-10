@@ -12,6 +12,7 @@ import { MediaRecovery, RECOVERY_WINDOW_MS, deviceReceiveRate } from '../../tool
 import { bounded } from '../../tools/voice-stability/browser-health.mjs';
 import { recordMediaSetupSerial } from '../../tools/voice-stability/edge-call-evidence.mjs';
 import { appMediaStates } from './app-media-evidence.mjs';
+import { createCallConsole, SerialConsoleUnavailable } from './call-console.mjs';
 
 const args = process.argv.slice(2);
 const option = name => args[args.indexOf(name) + 1];
@@ -23,6 +24,7 @@ const longDirection = args.includes('--long-direction') ? option('--long-directi
 if (longDirection && !['app', 'device'].includes(longDirection)) throw Error('Invalid long-call direction');
 const durationFor = direction => !longDirection || direction === longDirection ? holdSeconds : 15;
 const consoleUrl = process.env.VOICE_TEST_CONSOLE || 'http://127.0.0.1:18889';
+const { read: logs, readDuringCall, command } = createCallConsole(consoleUrl);
 const output = process.env.VOICE_TEST_OUTPUT || 'build/real-esp32-e2e';
 const browserModule = process.env.VOICE_TEST_PLAYWRIGHT;
 const checkWake = args.includes('--background-and-screen-off');
@@ -97,18 +99,7 @@ const button = async (text, notification = false) => {
   return [String(Math.round((x1 + x2) / 2)), String(Math.round((y1 + y2) / 2))];
 };
 const click = async (text, notification) => adb('shell', 'input', 'tap', ...await button(text, notification));
-const logs = async () => {
-  const response = await fetch(consoleUrl, {signal: AbortSignal.timeout(3000)});
-  if (!response.ok) throw Error('ESP32 console unavailable');
-  const value = await response.json();
-  if (value.connected === false) throw Error('ESP32 console disconnected');
-  return value.lines;
-};
 const anchor = async () => (await logs()).at(-1) || '';
-const command = async command => {
-  const response = await fetch(consoleUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command }), signal: AbortSignal.timeout(3000) });
-  if (!response.ok) throw Error('Device command rejected: ' + command);
-};
 const waitLog = async (pattern, after, retainHandshake = false) => {
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
@@ -147,7 +138,9 @@ const connected = async (name, after, seconds) => {
   const left = () => recovery ? RECOVERY_WINDOW_MS - (Date.now() - started - recovery.summary.failedAtMs) : deadline - Date.now();
   while (left() > 0) {
     checkStop();
-    for (const line of await logs()) {
+    const { lines, retry } = await readDuringCall(cursor, checkStop);
+    if (retry) (report.current.serialReadRetries ??= []).push(retry);
+    for (const line of lines) {
       if (line <= cursor) continue;
       cursor = line;
       if (line > connection && /MQTT_SIG: Received bye, closing connection\s*$/.test(line)) remoteHangup = true;
@@ -279,7 +272,12 @@ try {
 } catch (error) {
   report.phase = stopping() ? 'stopped' : 'interrupted';
   if (!stopping()) {
-    if (report.current) await finish(report.current.recovery?.reason ?? (error.message || String(error)));
+    if (error instanceof SerialConsoleUnavailable) {
+      const since = new Date().toISOString();
+      (report.serviceOutages ??= []).push({ since, scenario: report.current?.name, reason: error.message });
+      if (report.current?.recovery) await finish(report.current.recovery.reason);
+      else if (report.current) report.environmentStop = { ...report.current, reason: error.message, stoppedAt: since };
+    } else if (report.current) await finish(report.current.recovery?.reason ?? (error.message || String(error)));
     else report.interruption = error.message;
   }
   await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed: false, device, startedAt, error: error.message, results }, null, 2));
