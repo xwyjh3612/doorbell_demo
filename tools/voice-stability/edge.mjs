@@ -422,8 +422,16 @@ async function single(c,a){
 }
 const save=()=>writeReport(path,report);
 try {
- assert((await fs.readFile('build/esp32-real-call-live.log','utf8')).slice(-4000000).includes('Test playback muted'),'未确认设备使用静音测试固件');
- const e=await add(edge,'Edge-A'), f=await add(ff,edgeOnly?'Edge-B':'Firefox-B'), g=await add(ff,edgeOnly?'Edge-C':'Firefox-C');
+ const e=await add(edge,'Edge-A');
+ // The registered page queries the device without changing its saved speaker setting.
+ const speaker=await e.page.waitForFunction(()=>typeof speakerMuted==='boolean'?{muted:speakerMuted}:null,
+  undefined,{timeout:9000}).then(value=>value.jsonValue()).catch(error=>{
+   if(error.name!=='TimeoutError')throw error;
+   throw Error('设备未确认扬声器状态，已停止静音拨测');
+  });
+ assert(speaker.muted,'设备扬声器未静音，已停止拨测');
+ report.deviceSpeakerMuted=true;
+ const f=await add(ff,edgeOnly?'Edge-B':'Firefox-B'), g=await add(ff,edgeOnly?'Edge-C':'Firefox-C');
  const simultaneous=async(a,t)=>{
   await dialTogether(clients);
   await until(()=>clients.filter(c=>reject(c,t,'busy')).length>=2,'没有向两个竞争来电返回占线',9000);
