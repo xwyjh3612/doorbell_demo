@@ -63,7 +63,7 @@
           <button type="button" id="btnDeviceSpeaker" disabled>查询扬声器状态</button>
         </div>
         <p class="field-note" id="deviceSpeakerStatus" role="status">等待连接</p>
-        <p class="field-note">控制设备的铃声、提示音和通话播放。麦克风照常工作，设备重启后恢复有声。</p>
+        <p class="field-note">控制主板的铃声、提示音和通话播放。麦克风照常工作，静音设置会保留到下次开机。</p>
       </div>
     </section>
     <div class="side">
@@ -206,7 +206,7 @@
     if (speakerPending || !demoDevice || !registered || speakerBoundDevice !== demoDevice ||
         document.getElementById('targetDeviceId').value.trim() !== demoDevice || ws?.readyState !== WebSocket.OPEN) return;
     const request = crypto.randomUUID();
-    speakerPending = {request, timer: setTimeout(() => {
+    speakerPending = {request, muted, timer: setTimeout(() => {
       speakerPending = null;
       speakerMuted = null;
       renderDeviceSpeaker('设备未确认，请重新查询状态');
@@ -219,10 +219,13 @@
 
   function handleDeviceSpeaker(message) {
     if (!speakerPending || message.from !== demoDevice || message.data?.request !== speakerPending.request) return;
+    const requestedMute = speakerPending.muted;
     clearTimeout(speakerPending.timer);
     speakerPending = null;
     speakerMuted = typeof message.data.muted === 'boolean' ? message.data.muted : null;
-    renderDeviceSpeaker(speakerMuted === null ? (message.data.error || '设备未确认，请重新查询状态') : null);
+    const note = speakerMuted === null ? (message.data.error || '设备未确认，请重新查询状态') :
+      typeof requestedMute === 'boolean' && requestedMute !== speakerMuted ? '设备未保存新设置，请重试' : null;
+    renderDeviceSpeaker(note);
   }
 
   // ==================== WebSocket 连接 ====================

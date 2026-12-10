@@ -18,12 +18,15 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "esp_audio_enc_default.h"
 #include "esp_capture_defaults.h"
 #include "esp_capture_sink.h"
 #include "esp_audio_dec_default.h"
 #include "latest_pcm_audio_src.h"
 #include "media_sys.h"
+#include "nvs.h"
 #include <stdatomic.h>
 #include <string.h>
 #if CONFIG_VOICE_HELP_KEYWORD_PREVIEW
@@ -55,17 +58,101 @@ typedef struct {
 static capture_system_t capture_sys;
 static player_system_t  player_sys;
 static atomic_bool speaker_muted;
+static bool speaker_setting_saved;
+static const char speaker_namespace[] = "voice_audio";
+static const char speaker_key[] = "speaker_muted";
+
+static void load_speaker_setting(void)
+{
+    bool muted = false;
+#if CONFIG_VOICE_SPEAKER_DEFAULT_MUTED
+    muted = true;
+#endif
+    nvs_handle_t nvs;
+    uint8_t saved = 0;
+    esp_err_t err = nvs_open(speaker_namespace, NVS_READONLY, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_get_u8(nvs, speaker_key, &saved);
+        nvs_close(nvs);
+    }
+    speaker_setting_saved = err == ESP_OK && saved <= 1;
+    if (speaker_setting_saved) {
+        muted = saved != 0;
+    } else if (err == ESP_OK) {
+        ESP_LOGW(TAG, "Invalid speaker setting; using default");
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "Speaker setting unavailable; using default: %s", esp_err_to_name(err));
+    }
+    atomic_store_explicit(&speaker_muted, muted, memory_order_relaxed);
+    ESP_LOGI(TAG, "Speaker setting: %s (%s)", muted ? "muted" : "unmuted",
+             speaker_setting_saved ? "restored" : "default");
+}
+
+#if !CONFIG_VOICE_TEST_SILENT_PLAYBACK
+typedef struct {
+    bool muted;
+    SemaphoreHandle_t done;
+    esp_err_t result;
+} speaker_save_t;
+
+static void save_speaker_setting(void *arg)
+{
+    speaker_save_t *save = arg;
+    const bool muted = save->muted;
+    const SemaphoreHandle_t done = save->done;
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(speaker_namespace, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(nvs, speaker_key, muted ? 1 : 0);
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    save->result = err;
+    xSemaphoreGive(done);
+    vTaskDelete(NULL);
+}
+#endif
 
 void media_sys_set_speaker_muted(bool muted)
 {
-    if (atomic_exchange_explicit(&speaker_muted, muted, memory_order_relaxed) != muted) {
-        ESP_LOGI(TAG, "Speaker %s", muted ? "muted" : "unmuted");
+#if CONFIG_VOICE_TEST_SILENT_PLAYBACK
+    // The explicit test profile forces silence independently of the saved setting.
+    (void)muted;
+#else
+    if (speaker_setting_saved && media_sys_speaker_muted() == muted) return;
+    speaker_save_t save = {.muted = muted, .done = xSemaphoreCreateBinary(), .result = ESP_FAIL};
+    if (save.done == NULL) {
+        ESP_LOGW(TAG, "Unable to allocate speaker save signal");
+        return;
     }
+    // Wi-Fi dispatches MQTT messages on a PSRAM stack. NVS can disable
+    // the cache, so put the write on an internal stack from xTaskCreate.
+    if (xTaskCreate(save_speaker_setting, "speaker_save", 4096, &save, 5, NULL) != pdPASS) {
+        vSemaphoreDelete(save.done);
+        ESP_LOGW(TAG, "Unable to start speaker save task");
+        return;
+    }
+    xSemaphoreTake(save.done, portMAX_DELAY);
+    vSemaphoreDelete(save.done);
+    if (save.result != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to save speaker setting: %s", esp_err_to_name(save.result));
+        return;
+    }
+    // The existing speaker_state reply reports the effective value. Do not
+    // change that value until the setting has been committed to flash.
+    speaker_setting_saved = true;
+    atomic_store_explicit(&speaker_muted, muted, memory_order_relaxed);
+    ESP_LOGI(TAG, "Speaker setting: %s (saved)", muted ? "muted" : "unmuted");
+#endif
 }
 
 bool media_sys_speaker_muted(void)
 {
+#if CONFIG_VOICE_TEST_SILENT_PLAYBACK
+    return true;
+#else
     return atomic_load_explicit(&speaker_muted, memory_order_relaxed);
+#endif
 }
 
 enum { MUSIC_IDLE, MUSIC_PLAYING, MUSIC_STOPPING };
@@ -254,6 +341,7 @@ static int build_player_system()
 
 int media_sys_buildup(void)
 {
+    load_speaker_setting();
     // 仅注册音频编解码器
     esp_audio_enc_register_default();
     esp_audio_dec_register_default();

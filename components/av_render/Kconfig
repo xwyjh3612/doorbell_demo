@@ -7,4 +7,11 @@ menu "Voice intercom audio tests"
             Write silent PCM for all prompts and in-call playback, while
             preserving the decoder, I2S writes and microphone capture.
 
+    config VOICE_SPEAKER_DEFAULT_MUTED
+        bool "Start with the intercom speaker muted on first boot"
+        default n
+        help
+            When the device has no saved speaker setting, start muted.
+            Subsequent changes from the web speaker control are saved in NVS.
+
 endmenu
