@@ -13,6 +13,7 @@ import { bounded } from '../../tools/voice-stability/browser-health.mjs';
 import { recordMediaSetupSerial } from '../../tools/voice-stability/edge-call-evidence.mjs';
 import { appMediaStates } from './app-media-evidence.mjs';
 import { createCallConsole, SerialConsoleUnavailable } from './call-console.mjs';
+import { preparePrivateAvd, TestAvdUnavailable } from './private-adb.mjs';
 
 const args = process.argv.slice(2);
 const option = name => args[args.indexOf(name) + 1];
@@ -33,7 +34,7 @@ const reportPath = process.env.VOICE_TEST_REPORT;
 const stopFile = process.env.VOICE_TEST_STOP_FILE;
 const serial = process.env.VOICE_TEST_SERIAL || 'emulator-5556';
 let adbArgs = ['-s', serial];
-let privateAdb = false;
+let privateAdb;
 if (reportPath && process.env.VOICE_TEST_AVD) {
   // The suite can connect to its own emulator without sharing a system ADB server.
   const configPath = resolve(dirname(reportPath), '..', 'android-adb.json');
@@ -50,7 +51,7 @@ if (reportPath && process.env.VOICE_TEST_AVD) {
       throw Error('Invalid private ADB configuration for the test emulator');
     }
     adbArgs = ['-P', String(config.port), '-s', `127.0.0.1:${transportPort}`];
-    privateAdb = true;
+    privateAdb = { serverPort: config.port, transportPort };
   }
 }
 await fs.mkdir(output, { recursive: true });
@@ -77,9 +78,10 @@ const finish = async reason => {
 };
 let ownsDevice = false;
 let ownsApp = false;
-const adb = (...values) => new Promise((resolve, reject) => execFile(
-  process.env.VOICE_TEST_ADB || 'adb', [...adbArgs, ...values],
+const runAdb = (...values) => new Promise((resolve, reject) => execFile(
+  process.env.VOICE_TEST_ADB || 'adb', values,
   { encoding: 'utf8', timeout: 15000 }, (error, out) => error ? reject(error) : resolve(out)));
+const adb = (...values) => runAdb(...adbArgs, ...values);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ui = () => readAppUi(adb, pause, checkStop);
 const waitUi = async text => {
@@ -241,10 +243,14 @@ async function waitEdgeAfterDecline(page, after) {
 }
 
 try {
-  if (process.env.VOICE_TEST_AVD) {
-    const info = privateAdb ? await adb('shell', 'getprop', 'ro.boot.qemu.avd_name') : await adb('emu', 'avd', 'name');
-    const avd = info.split(/\r?\n/)[0].trim();
-    if (avd !== process.env.VOICE_TEST_AVD) throw Error('App 测试模拟器未连接或名称不符');
+  const expectedAvd = process.env.VOICE_TEST_AVD;
+  if (expectedAvd) {
+    if (privateAdb) {
+      if (await preparePrivateAvd(runAdb, privateAdb, expectedAvd)) report.androidAdbReattached = true;
+    } else {
+      const info = await adb('emu', 'avd', 'name');
+      if (info.split(/\r?\n/)[0].trim() !== expectedAvd) throw Error('App 测试模拟器未连接或名称不符');
+    }
     ownsApp = true;
   }
   const initialPackage = await adb('shell', 'dumpsys', 'package', 'com.youkong.voiceintercom');
@@ -272,7 +278,7 @@ try {
 } catch (error) {
   report.phase = stopping() ? 'stopped' : 'interrupted';
   if (!stopping()) {
-    if (error instanceof SerialConsoleUnavailable) {
+    if (error instanceof SerialConsoleUnavailable || error instanceof TestAvdUnavailable) {
       const since = new Date().toISOString();
       (report.serviceOutages ??= []).push({ since, scenario: report.current?.name, reason: error.message });
       if (report.current?.recovery) await finish(report.current.recovery.reason);
@@ -281,7 +287,7 @@ try {
     else report.interruption = error.message;
   }
   await fs.writeFile(`${output}/results.json`, JSON.stringify({ passed: false, device, startedAt, error: error.message, results }, null, 2));
-  await image('failure').catch(() => {});
+  if (ownsApp || !process.env.VOICE_TEST_AVD) await image('failure').catch(() => {});
   console.error(error); process.exitCode = 1;
 } finally {
   if (ownsDevice) await command('cmd close').catch(() => {});
