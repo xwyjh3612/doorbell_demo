@@ -1,6 +1,12 @@
 const snapshot = '/sdcard/voice-real-test.xml';
 const transient = /protocol fault|connection reset|device offline/i;
 
+export function appCallConnected(xml) {
+  // The sensing section also displays 通话中 as soon as a call starts.
+  // Only the call card places the status beside the visible call timer.
+  return /<node\b[^<>]*\btext="通话中"[^<>]*?(?:\/>|(?<!\/)>\s*<\/node>)\s*<node\b[^<>]*\btext="\d{2,}:[0-5]\d"[^<>]*>/.test(xml);
+}
+
 export async function appUiTimeout(adb, expected) {
   const windows = await adb('shell', 'dumpsys', 'window', 'windows').catch(() => '');
   const foreground = windows.match(/\bmCurrentFocus=Window\{[^\r\n}]*\bu\d+ ([\w.]+)\//)?.[1];

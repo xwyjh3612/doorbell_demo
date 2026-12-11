@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { writeState } from './state-file.mjs';
-import { appUiTimeout, readAppUi } from './app-ui.mjs';
+import { appCallConnected, appUiTimeout, readAppUi } from './app-ui.mjs';
 import { DeviceReceiveTrend } from '../../tools/voice-stability/rtp-trend.mjs';
 import { MediaRecovery, RECOVERY_WINDOW_MS, deviceReceiveRate } from '../../tools/voice-stability/media-recovery.mjs';
 import { bounded } from '../../tools/voice-stability/browser-health.mjs';
@@ -66,7 +66,7 @@ const begin = async name => { checkStop(); report.current = {name: 'App · ' + n
 const finish = async reason => {
   const current = report.current;
   const endedAt = new Date();
-  if (reason && current.deviceTimes?.connected) {
+  if (reason && (current.appMediaSetupAt || current.deviceTimes?.connected)) {
     const startedAt = Date.parse(current.start);
     const logcat = await adb('logcat', '-d', '-T', (startedAt/1000).toFixed(3), '-v', 'epoch', '-s', 'VoiceIntercom:I').catch(() => '');
     const states = appMediaStates(logcat, startedAt, endedAt.getTime());
@@ -84,15 +84,17 @@ const runAdb = (...values) => new Promise((resolve, reject) => execFile(
 const adb = (...values) => runAdb(...adbArgs, ...values);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ui = () => readAppUi(adb, pause, checkStop);
-const waitUi = async text => {
-  const deadline = Date.now() + 25000;
+const waitUi = async (match, description = match, deadline = Date.now() + 25000) => {
   while (Date.now() < deadline) {
     const value = await ui();
-    if (typeof text === 'string' ? value.includes('text="' + text + '"') : text.test(value)) return value;
+    const found = typeof match === 'string' ? value.includes('text="' + match + '"')
+      : typeof match === 'function' ? match(value) : match.test(value);
+    if (found) return value;
     await pause(300);
   }
-  throw await appUiTimeout(adb, text);
+  throw await appUiTimeout(adb, description);
 };
+const waitConnectedUi = deadline => waitUi(appCallConnected, '通话主卡片接通并开始计时', deadline);
 const button = async (text, notification = false) => {
   const value = await ui();
   const match = value.match(new RegExp('<node[^>]*' + (notification ? '(?:text|content-desc)' : 'text') + '="' + text + '"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"'));
@@ -102,9 +104,9 @@ const button = async (text, notification = false) => {
 };
 const click = async (text, notification) => adb('shell', 'input', 'tap', ...await button(text, notification));
 const anchor = async () => (await logs()).at(-1) || '';
-const waitLog = async (pattern, after, retainHandshake = false) => {
-  const deadline = Date.now() + 20000;
+const waitLog = async (pattern, after, retainHandshake = false, deadline = Date.now() + 20000) => {
   while (Date.now() < deadline) {
+    checkStop();
     const lines = (await logs()).filter(line => line > after);
     const match = lines.find(line => pattern.test(line));
     if (match) return match;
@@ -121,10 +123,19 @@ const image = async name => {
   await adb('pull', '/sdcard/voice-real-test.png', `${output}/${name}.png`);
 };
 const audioPattern = /Send A:(-?\d+) \[(\d+):(\d+)\] Recv A:(-?\d+) \[(\d+):(\d+)\]/;
+const APP_MEDIA_SETUP_MS = 30000;
 const connected = async (name, after, seconds) => {
-  await waitUi('通话中');
-  const connection = await waitLog(/reason=webrtc_connected/, after, true);
-  report.current.deviceTimes = {connected: connection.split(' ', 1)[0]};
+  const setupStarted = Date.now();
+  report.current.appMediaSetupAt = new Date(setupStarted).toISOString();
+  const setupDeadline = setupStarted + APP_MEDIA_SETUP_MS;
+  let connection;
+  try {
+    connection = await waitLog(/reason=webrtc_connected/, after, true, setupDeadline);
+    report.current.deviceTimes = {connected: connection.split(' ', 1)[0]};
+    await waitConnectedUi(setupDeadline);
+  } finally {
+    report.current.appMediaSetupWaitMs = Date.now() - setupStarted;
+  }
   const samples = new Map(), started = Date.now(), deadline = started + seconds * 1000;
   const trend = new DeviceReceiveTrend();
   let lastMedia = started, cursor = after, lastSave = 0, growing = 0, recovery, previousAudio;
@@ -192,7 +203,7 @@ const connected = async (name, after, seconds) => {
   if (recovery) return recovery.finish(Date.now() - started, 'window-ended').message;
   if (samples.size < Math.floor(seconds / 4)) throw Error('Insufficient bidirectional audio samples for ' + name);
   report.current.holdMs = Date.now() - started;
-  await waitUi('通话中');
+  await waitConnectedUi();
   await image(name);
   results.push({ scenario: name, connected: true, observedSeconds: seconds, audioSamples: [...samples.values()] });
   console.log('PASS', name, seconds + 's', samples.size + ' audio samples');
@@ -383,7 +394,7 @@ async function runCalls() {
         await waitUi(/text="[^"]*已由[^"]*接听/);
         await page.locator('#btnHangup').click({timeout: 3000});
       } else {
-        await waitUi('通话中');
+        await waitConnectedUi();
         await page.waitForFunction(() => pc === null && document.querySelector('#callStatus').textContent.includes('接听'));
         await click('挂断通话');
       }

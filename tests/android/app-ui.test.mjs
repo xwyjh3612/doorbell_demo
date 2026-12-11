@@ -1,8 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appUiTimeout, readAppUi } from './app-ui.mjs';
+import { appCallConnected, appUiTimeout, readAppUi } from './app-ui.mjs';
 
 const reset = () => Error("Command failed: adb shell cat /sdcard/voice-real-test.xml\r\nadb.exe: protocol fault (couldn't read status): connection reset\r\n");
+
+test('the paused sensing badge cannot start the call setup clock', () => {
+  const xml = `<hierarchy>
+    <node class="android.widget.LinearLayout"><node text="正在接通" /></node>
+    <node text="挂断通话" />
+    <node class="android.widget.LinearLayout"><node text="空间感知" /><node text="通话中" /></node>
+    <node text="10:16" />
+  </hierarchy>`;
+  assert.equal(xml.includes('text="通话中"'), true);
+  assert.equal(appCallConnected(xml), false);
+});
+
+test('the connected call card is confirmed by its adjacent timer', () => {
+  const xml = `<hierarchy>
+    <node class="android.widget.LinearLayout">
+      <node text="通话中" class="android.widget.TextView" />
+      <node text="00:00" class="android.widget.TextView" />
+    </node>
+    <node text="挂断通话" />
+    <node class="android.widget.LinearLayout"><node text="通话中" /></node>
+  </hierarchy>`;
+  assert.equal(appCallConnected(xml), true);
+  assert.equal(appCallConnected(xml.replace('TextView" />', 'TextView"></node>')), true);
+});
 
 test('a state timeout reports the window that took foreground', async () => {
   const error = await appUiTimeout(async () =>
