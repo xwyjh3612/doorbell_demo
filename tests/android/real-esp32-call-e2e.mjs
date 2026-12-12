@@ -33,6 +33,7 @@ const rejectOnly = args.includes('--reject-only');
 const reportPath = process.env.VOICE_TEST_REPORT;
 const stopFile = process.env.VOICE_TEST_STOP_FILE;
 const serial = process.env.VOICE_TEST_SERIAL || 'emulator-5556';
+const expectedAvd = process.env.VOICE_TEST_AVD;
 let adbArgs = ['-s', serial];
 let privateAdb;
 if (reportPath && process.env.VOICE_TEST_AVD) {
@@ -83,7 +84,10 @@ const runAdb = (...values) => new Promise((resolve, reject) => execFile(
   { encoding: 'utf8', timeout: 15000 }, (error, out) => error ? reject(error) : resolve(out)));
 const adb = (...values) => runAdb(...adbArgs, ...values);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const ui = () => readAppUi(adb, pause, checkStop);
+const recoverPrivateAdb = privateAdb ? async () => {
+  if (await preparePrivateAvd(runAdb, privateAdb, expectedAvd)) report.androidAdbReattached = true;
+} : null;
+const ui = () => readAppUi(adb, pause, checkStop, recoverPrivateAdb);
 const waitUi = async (match, description = match, deadline = Date.now() + 25000) => {
   while (Date.now() < deadline) {
     const value = await ui();
@@ -254,7 +258,6 @@ async function waitEdgeAfterDecline(page, after) {
 }
 
 try {
-  const expectedAvd = process.env.VOICE_TEST_AVD;
   if (expectedAvd) {
     if (privateAdb) {
       if (await preparePrivateAvd(runAdb, privateAdb, expectedAvd)) report.androidAdbReattached = true;

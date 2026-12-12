@@ -13,7 +13,7 @@ python -u -B tools/voice-stability/watch.py --node F:/nodejs/nvm/v22.16.0/node.e
 
 给启动命令加 `--android-serial emulator-5560` 可启用 App 轮测。模拟器默认名为 `VoiceStability_API35`，可用 `--android-avd` 指定。先安装要测的 APK、配置测试设备和唯一客户端 ID，再在模拟器授予麦克风、通知和全屏来电权限。拨测复用 `tests/android/real-esp32-call-e2e.mjs`，结束后退出测试 App，避免接到下一批 Edge 的来电。
 
-如果机器上的其他工具也在使用 ADB，可以给专用模拟器单独启动本机 ADB 服务。例如在 `15037` 端口启动服务并连接 `127.0.0.1:5561`，然后在 `build/voice-stability/android-adb.json` 写入 `{"serial":"emulator-5560","port":15037}`。下一批 App 测试会读取这份配置，并校验实际连接的模拟器名称。
+如果机器上的其他工具也在使用 ADB，可以给专用模拟器单独启动本机 ADB 服务。例如在 `15037` 端口启动服务并连接 `127.0.0.1:5561`，然后在 `build/voice-stability/android-adb.json` 写入 `{"serial":"emulator-5560","port":15037}`。下一批 App 测试会读取这份配置并校验实际连接的模拟器名称；批次开始和 UI 读取期间如果专用 ADB 服务重启，会重新连接该端点后再继续。
 
 如果其他自动化会自动选中默认端口上的模拟器，可用 `-ports 15560,15561` 启动语音对讲的专用模拟器，让共享 ADB 不再自动发现它。用独立 ADB 服务连接 `127.0.0.1:15561`，并在同一份配置中加入 `"transportPort":15561`；`serial` 仍与监督程序的 `--android-serial` 一致。
 

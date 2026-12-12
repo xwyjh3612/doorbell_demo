@@ -1,5 +1,5 @@
 const snapshot = '/sdcard/voice-real-test.xml';
-const transient = /protocol fault|connection reset|device offline/i;
+const transient = /protocol fault|connection reset|device(?: '[^']+')? offline|device(?: '[^']+')? not found|no devices\/emulators found/i;
 
 export function appCallConnected(xml) {
   // The sensing section also displays 通话中 as soon as a call starts.
@@ -13,7 +13,7 @@ export async function appUiTimeout(adb, expected) {
   return Error(`App state not reached: ${expected}${foreground ? `（前台：${foreground}）` : ''}`);
 }
 
-export async function readAppUi(adb, pause, checkStop = () => {}) {
+export async function readAppUi(adb, pause, checkStop = () => {}, recover = null) {
   // A UI snapshot can be repeated safely. Keep taps and other actions out of this retry.
   for (let attempt = 1; ; attempt++) {
     checkStop();
@@ -24,6 +24,7 @@ export async function readAppUi(adb, pause, checkStop = () => {}) {
       const detail = String(error.stderr || error.message || error).split(/\r?\n/).find(line => transient.test(line));
       if (!detail) throw error;
       if (attempt >= 3) throw Error('ADB 界面读取重试失败：' + detail.trim(), { cause: error });
+      if (recover) await recover();
       await pause(attempt * 500);
     }
   }
