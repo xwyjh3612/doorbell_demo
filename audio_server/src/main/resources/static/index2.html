@@ -165,6 +165,7 @@
   let iceServers = null;
   let iceRequest = null;
   let remoteCandidates = [];
+  let answerGatheringSignal = null;
   let activePeer = null;
   let activeCallId = null;
   let connectTimer = null;
@@ -570,49 +571,24 @@
   // 自动处理offer并建立WebRTC连接（添加详细错误处理）
   // ==================== 自动处理offer并建立WebRTC连接（修复SDP内嵌candidate） ====================
   async function processOfferAutomatically(offer, signal) {
+    answerGatheringSignal = signal;
     try {
       log('info', '开始初始化本地音频流');
-      // 1. 初始化本地音频流
       await initLocalStream(signal);
 
-      log('info', '开始创建PeerConnection');
-      // 2. 创建PeerConnection
-      const peer = await createPeerConnection(signal);
-
-      // 3. 设置远程SDP（关键：先设置SDP，再解析内嵌的candidate）
-      log('info', '开始设置远程SDP');
-      const remoteDesc = new RTCSessionDescription({
-        type: 'offer',
-        sdp: browserRemoteSdp(offer.sdp, offer.from)
+      const {peer, description} = await gatherWithFreshRelay(signal, async peer => {
+        const remoteDesc = new RTCSessionDescription({
+          type: 'offer', sdp: browserRemoteSdp(offer.sdp, offer.from)
+        });
+        await peer.setRemoteDescription(remoteDesc);
+        signal.throwIfAborted();
+        return peer.createAnswer();
       });
-
-      await peer.setRemoteDescription(remoteDesc);
       signal.throwIfAborted();
+      // Candidates received during setup belong to the selected peer, including
+      // when the first local allocation has to be discarded.
+      answerGatheringSignal = null;
       await flushRemoteCandidates();
-      log('success', '远程SDP设置成功');
-
-      // 关键修复：解析SDP中内嵌的ICE候选并添加到PeerConnection
-/*      log('info', '开始解析SDP中的内嵌ICE候选');
-      const candidates = parseCandidatesFromSDP(incomingOffer.sdp);
-      if (candidates.length > 0) {
-        log('info', `找到 ${candidates.length} 个内嵌ICE候选`);
-        for (const candidate of candidates) {
-          try {
-            await pc.addIceCandidate(candidate);
-            log('success', `添加内嵌ICE候选成功: ${candidate.candidate.substring(0, 50)}...`);
-          } catch (e) {
-            log('warn', `添加内嵌ICE候选失败: ${e.message}`);
-            log('error', `添加内嵌ICE候选失败: ${e.message}，候选: ${JSON.stringify(candidate)}`);
-          }
-        }
-      } else {
-        log('info', 'SDP中未找到内嵌ICE候选');
-      }*/
-
-      // 4. 创建并发送answer
-      log('info', '开始创建answer SDP');
-      const answer = await peer.createAnswer();
-      const description = await gatherRelayDescription(peer, answer, signal, Boolean(browserCompatTurn(iceServers)));
       signal.throwIfAborted();
       log('success', '本地answer SDP创建成功');
 
@@ -637,6 +613,8 @@
       log('error', '处理offer失败: ' + error.message);
       sendSignaling({type: 'reject', target: offer.from});
       closeCall('接听失败：' + error.message);
+    } finally {
+      if (answerGatheringSignal === signal) answerGatheringSignal = null;
     }
   }
 
@@ -780,21 +758,7 @@
     const signal = callOperation.signal;
     try {
       await initLocalStream(signal);
-      let peer = await createPeerConnection(signal);
-      const publicRelayOnly = Boolean(browserCompatTurn(iceServers));
-      const gatherOffer = async () => gatherRelayDescription(peer, await peer.createOffer(), signal, publicRelayOnly);
-      let description;
-      try {
-        description = await gatherOffer();
-      } catch (error) {
-        if (!(error instanceof UnusablePublicRelayError) || signal.aborted || pc !== peer) throw error;
-        // No offer has been sent. Use a fresh TURN allocation without ringing the device twice.
-        pc = null;
-        peer.close();
-        log('warn', '中继只返回了非公网地址，正在重新申请');
-        peer = await createPeerConnection(signal);
-        description = await gatherOffer();
-      }
+      const {description} = await gatherWithFreshRelay(signal, peer => peer.createOffer());
       signal.throwIfAborted();
 
       // 发送ESP32格式的offer信令（使用data字段传输SDP）
@@ -1237,7 +1201,25 @@
     });
   }
 
+  async function gatherWithFreshRelay(signal, makeDescription) {
+    const attempt = async peer => ({peer, description: await gatherRelayDescription(
+      peer, await makeDescription(peer), signal, Boolean(browserCompatTurn(iceServers))
+    )});
+    const peer = await createPeerConnection(signal);
+    try {
+      return await attempt(peer);
+    } catch (error) {
+      if (!(error instanceof UnusablePublicRelayError) || signal.aborted || pc !== peer) throw error;
+      // No offer or answer has been sent. Retry the relay within the same call.
+      pc = null;
+      peer.close();
+      log('warn', '中继只返回了非公网地址，正在重新申请');
+      return attempt(await createPeerConnection(signal));
+    }
+  }
+
   async function flushRemoteCandidates() {
+    if (answerGatheringSignal && !answerGatheringSignal.aborted) return;
     const peer = pc;
     if (!peer?.remoteDescription) return;
     for (const candidate of remoteCandidates.splice(0)) {

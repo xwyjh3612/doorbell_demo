@@ -7,13 +7,14 @@ import { recoverPage } from '../tools/voice-stability/browser-health.mjs';
 import { waitForBrowserOffer } from '../tools/voice-stability/browser-dial.mjs';
 
 const { chromium } = createRequire(import.meta.url)('../build/radar-browser-tools/node_modules/playwright');
+const pageSource = process.env.VOICE_WEB_TEST_HTML || new URL('../audio_server/src/main/resources/static/index2.html', import.meta.url);
 
 test('Edge reports relay failure before emitting an offer or waiting on ESP32', {timeout: 25000}, async () => {
   const browser = await chromium.launch({channel:'msedge',headless:true,
     args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']});
   try {
     const page = await browser.newPage();
-    const source = await readFile(new URL('../audio_server/src/main/resources/static/index2.html', import.meta.url), 'utf8');
+    const source = await readFile(pageSource, 'utf8');
     await page.route('https://voice.2811.top/index2.html*', r => r.fulfill({body:source,contentType:'text/html; charset=utf-8'}));
     const sent = [];
     await page.routeWebSocket(/\/signaling(?:\?|$)/, socket => socket.onMessage(frame => sent.push(JSON.parse(frame).type)));
@@ -43,7 +44,7 @@ test('Edge requests one fresh allocation before calling when public TURN gives i
   const browser = await chromium.launch({channel:'msedge',headless:true});
   try {
     const page = await browser.newPage();
-    const source = await readFile(new URL('../audio_server/src/main/resources/static/index2.html', import.meta.url), 'utf8');
+    const source = await readFile(pageSource, 'utf8');
     const url = 'https://voice.2811.top/index2.html?device=local-test';
     await page.route('**/*', r => r.request().url() === url
       ? r.fulfill({body:source,contentType:'text/html; charset=utf-8'}) : r.abort());
@@ -82,6 +83,75 @@ test('Edge requests one fresh allocation before calling when public TURN gives i
     assert.equal(unavailable.attempts, 2);
     assert.equal(unavailable.closed, 2);
     assert.deepEqual(unavailable.sent, []);
+    assert.match(unavailable.status, /中继只返回了非公网地址/);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('an Edge answer retries the observed private relay without consuming the incoming call', {timeout: 15000}, async () => {
+  const browser = await chromium.launch({channel:'msedge',headless:true});
+  try {
+    const page = await browser.newPage();
+    const source = await readFile(pageSource, 'utf8');
+    const url = 'https://voice.2811.top/index2.html?device=local-test';
+    await page.route('**/*', r => r.request().url() === url
+      ? r.fulfill({body:source,contentType:'text/html; charset=utf-8'}) : r.abort());
+    await page.routeWebSocket(() => true, () => {});
+    await page.goto(url);
+    const [recovered, unavailable] = await page.evaluate(async () => {
+      initLocalStream = async () => {};
+      iceServers = [{urls:'turn:turn.vcall.75prc.cn:3478'}];
+      const candidate = 'candidate:0 1 udp 58269695 139.129.34.198 64598 typ relay';
+      const offer = {from:'esp-fixture', sdp:`v=0\r\nm=audio 64598 UDP/TLS/RTP/SAVPF 111\r\na=${candidate}\r\n`};
+      async function answerWith(addresses) {
+        const sent = [], peers = [];
+        let selected = null;
+        activePeer = offer.from;
+        activeCallId = 'incoming-race';
+        callOperation = new AbortController();
+        updateCallStatus('calling', '正在接听...');
+        sendSignaling = message => sent.push({...message, callId:activeCallId});
+        waitForCallConnection = peer => { selected = peers.indexOf(peer); };
+        createPeerConnection = async () => {
+          const i = peers.length;
+          const address = addresses[i];
+          if (!address) throw new Error('Unexpected extra allocation');
+          const sdp = `v=0\r\nm=audio 60481 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 ${address}\r\na=candidate:0 1 udp 58269695 ${address} 60481 typ relay\r\n`;
+          pc = Object.assign(new EventTarget(), {
+            closed:false, candidates:[], iceGatheringState:'complete',
+            async setRemoteDescription(description) { this.remoteDescription = description; },
+            async addIceCandidate(value) { this.candidates.push(value.candidate); },
+            createAnswer: async () => ({type:'answer',sdp}),
+            async setLocalDescription(description) {
+              this.localDescription = description;
+              if (i === 0) await handleCandidate({from:offer.from, callId:activeCallId, candidate});
+            },
+            close() { this.closed = true; },
+          });
+          peers.push(pc);
+          return pc;
+        };
+        await processOfferAutomatically(offer, callOperation.signal);
+        const result = {selected, sent, status:document.querySelector('#callStatus').textContent,
+          peers:peers.map(p => ({closed:p.closed, candidates:p.candidates, remote:p.remoteDescription?.sdp}))};
+        closeCall();
+        return result;
+      }
+      return [await answerWith(['172.17.145.129','139.129.34.198']), await answerWith(['172.17.145.129','172.17.145.129'])];
+    });
+    assert.equal(recovered.peers.length, 2);
+    assert.equal(recovered.peers[0].closed, true);
+    assert.deepEqual(recovered.peers[0].candidates, []);
+    assert.equal(recovered.peers[1].candidates.length, 1);
+    assert.equal(recovered.peers[0].remote, recovered.peers[1].remote);
+    assert.equal(recovered.selected, 1);
+    assert.deepEqual(recovered.sent.map(m => [m.type, m.target, m.callId]), [['answer', 'esp-fixture', 'incoming-race']]);
+    assert.match(recovered.sent[0].sdp, /^c=IN IP4 139\.129\.34\.198\r?$/m);
+    assert.doesNotMatch(recovered.sent[0].sdp, /172\.17\.145\.129/);
+    assert.equal(unavailable.peers.length, 2);
+    assert.equal(unavailable.selected, null);
+    assert.deepEqual(unavailable.sent.map(m => m.type), ['reject']);
     assert.match(unavailable.status, /中继只返回了非公网地址/);
   } finally {
     await browser.close();
