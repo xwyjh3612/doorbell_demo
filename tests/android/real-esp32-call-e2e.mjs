@@ -13,6 +13,7 @@ import { bounded } from '../../tools/voice-stability/browser-health.mjs';
 import { recordMediaSetupSerial } from '../../tools/voice-stability/edge-call-evidence.mjs';
 import { appMediaStates } from './app-media-evidence.mjs';
 import { createCallConsole, SerialConsoleUnavailable } from './call-console.mjs';
+import { classifyCallDeviceLine } from './call-device-events.mjs';
 import { preparePrivateAvd, TestAvdUnavailable } from './private-adb.mjs';
 
 const args = process.argv.slice(2);
@@ -143,7 +144,7 @@ const connected = async (name, after, seconds) => {
   const samples = new Map(), started = Date.now(), deadline = started + seconds * 1000;
   const trend = new DeviceReceiveTrend();
   let lastMedia = started, cursor = after, lastSave = 0, growing = 0, recovery, previousAudio;
-  let remoteHangup = false;
+  let remoteEnded = false;
   report.current.samples = [];
   const failMedia = (reason, atMs) => {
     if (recovery) return;
@@ -159,17 +160,25 @@ const connected = async (name, after, seconds) => {
     if (retry) (report.current.serialReadRetries ??= []).push(retry);
     for (const line of lines) {
       if (line <= cursor) continue;
+      checkStop();
       cursor = line;
-      if (line > connection && /MQTT_SIG: Received bye, closing connection\s*$/.test(line)) remoteHangup = true;
+      const terminal = line > connection
+        ? classifyCallDeviceLine(line, remoteEnded) : { remoteEnded, event: null, expectedPeerClose: false };
+      remoteEnded = terminal.remoteEnded;
       if (/USB_(?:RX|CELL)_DIAG /.test(line)) (report.current.usbDiagnostics ??= []).push(line);
-      const failure = /Guru Meditation|PANIC|PeerConnectionState: [18](?!\d)|reason=webrtc_connect_failed|Ringbuffer.*full/.exec(line);
+      if (terminal.expectedPeerClose) {
+        report.current.remoteEnd = { at: line.slice(0, 26), event: line.match(/PeerConnectionState: [14]/)?.[0] };
+        const reason = '通话由远端提前结束';
+        if (recovery) return recovery.finish(Date.now() - started, 'remote-ended').message;
+        throw Error(reason + ' during ' + name);
+      }
+      const failure = terminal.event;
       if (failure) {
-        report.current.deviceFailure = {at:line.slice(0,26), event:failure[0].slice(0,96)};
+        report.current.deviceFailure = {at:line.slice(0,26), event:failure.slice(0,96)};
         if (recovery) {
           const error = recovery.finish(Date.now() - started, 'call-ended');
           // A peer that gives up on an impaired link may still close cleanly.
           // Record the failed call and let finishMediaCall verify both idle states.
-          if (remoteHangup && failure[0] === 'PeerConnectionState: 1') return error.message;
           throw error;
         }
         throw Error('ESP32 failed during ' + name);
