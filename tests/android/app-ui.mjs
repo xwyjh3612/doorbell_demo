@@ -21,7 +21,12 @@ export async function readAppUi(adb, pause, checkStop = () => {}, recover = null
       const result = await adb('shell', 'uiautomator', 'dump', snapshot);
       return result.includes('dumped') ? await adb('shell', 'cat', snapshot) : '';
     } catch (error) {
-      const detail = String(error.stderr || error.message || error).split(/\r?\n/).find(line => transient.test(line));
+      let detail = String(error.stderr || error.message || error).split(/\r?\n/).find(line => transient.test(line));
+      // A crashed ADB child can exit with only "Command failed" and no stderr.
+      // UI reads are safe to repeat, so route that case through the same recovery.
+      if (!detail && error.cmd && !String(error.stderr || '').trim()) {
+        detail = `ADB command exited without an error detail${error.code == null ? '' : ` (${error.code})`}`;
+      }
       if (!detail) throw error;
       if (attempt >= 3) throw Error('ADB 界面读取重试失败：' + detail.trim(), { cause: error });
       if (recover) await recover();

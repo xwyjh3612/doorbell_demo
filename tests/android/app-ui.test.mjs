@@ -78,6 +78,24 @@ test('a failed reconnect remains an environment failure', async () => {
   }), error => error === unavailable);
 });
 
+test('retries an ADB child crash that exits without stderr', async () => {
+  const crashed = Error('Command failed: adb.exe -P 15040 -s 127.0.0.1:15561 shell uiautomator dump /sdcard/voice-real-test.xml\n');
+  crashed.cmd = 'adb.exe -P 15040 -s 127.0.0.1:15561 shell uiautomator dump /sdcard/voice-real-test.xml';
+  crashed.code = 1;
+  crashed.stderr = '';
+  let attempts = 0;
+  let recovered = 0;
+  const xml = await readAppUi(async () => {
+    const call = attempts++;
+    if (call === 0) throw crashed;
+    if (call === 1) return 'UI hierarchy dumped to: /sdcard/voice-real-test.xml';
+    return '<hierarchy><node text="待机"/></hierarchy>';
+  }, async () => {}, () => {}, async () => { recovered++; });
+  assert.match(xml, /待机/);
+  assert.equal(recovered, 1);
+  assert.equal(attempts, 3);
+});
+
 test('a permanent adb error is not retried', async () => {
   const denied = Error('cat: permission denied');
   await assert.rejects(readAppUi(async () => { throw denied; }, async () => assert.fail('unexpected retry')),
