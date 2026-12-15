@@ -88,3 +88,38 @@ test('hangup aborts gathering even if a usable candidate arrives later', async (
   peer.candidate(makeSdp(50001, rtp));
   await assert.rejects(result, /call cancelled/);
 });
+
+test('retries once when gathering completes without any relay candidate', async () => {
+  class CompletePeer extends EventTarget {
+    constructor(sdp) {
+      super();
+      this.localDescription = {sdp};
+      this.iceGatheringState = 'complete';
+      this.closed = false;
+    }
+    async setLocalDescription() {}
+    close() { this.closed = true; }
+  }
+  const unavailableSdp = makeSdp(9);
+  const recoveredSdp = makeSdp(50001, rtp);
+  const first = new CompletePeer(unavailableSdp);
+  const second = new CompletePeer(recoveredSdp);
+  let attempts = 0;
+  sandbox.pc = null;
+  sandbox.iceServers = [{urls:'turn:turn.example.test:3478'}];
+  sandbox.browserCompatTurn = () => false;
+  sandbox.log = () => {};
+  sandbox.createPeerConnection = async () => {
+    const peer = attempts++ === 0 ? first : second;
+    sandbox.pc = peer;
+    return peer;
+  };
+  const result = await sandbox.gatherWithFreshRelay(
+    new AbortController().signal,
+    peer => Promise.resolve({type:'offer', sdp:peer.localDescription.sdp})
+  );
+  assert.equal(attempts, 2);
+  assert.equal(first.closed, true);
+  assert.equal(result.peer, second);
+  assert.equal(result.description, recoveredSdp);
+});

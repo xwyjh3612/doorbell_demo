@@ -1168,6 +1168,10 @@
       ? 'a=group:BUNDLE ' + mid : line).join(separator);
   }
 
+  class RelayUnavailableError extends Error {
+    constructor() { super('没有取得可用的中继地址'); }
+  }
+
   class UnusablePublicRelayError extends Error {}
 
   async function gatherRelayDescription(peer, description, signal, publicRelayOnly = false) {
@@ -1191,7 +1195,7 @@
         else if (publicRelayOnly && audioRelayDescription(peer.localDescription?.sdp)) {
           reject(new UnusablePublicRelayError('中继只返回了非公网地址'));
         }
-        else reject(new Error('没有取得可用的中继地址'));
+        else reject(new RelayUnavailableError());
       };
       const timer = setTimeout(() => finish(), 8000);
       signal.addEventListener('abort', abort, {once: true});
@@ -1209,11 +1213,14 @@
     try {
       return await attempt(peer);
     } catch (error) {
-      if (!(error instanceof UnusablePublicRelayError) || signal.aborted || pc !== peer) throw error;
+      const retryable = error instanceof UnusablePublicRelayError || error instanceof RelayUnavailableError;
+      if (!retryable || signal.aborted || pc !== peer) throw error;
       // No offer or answer has been sent. Retry the relay within the same call.
       pc = null;
       peer.close();
-      log('warn', '中继只返回了非公网地址，正在重新申请');
+      log('warn', error instanceof UnusablePublicRelayError
+        ? '中继只返回了非公网地址，正在重新申请'
+        : '中继未取得可用地址，正在重新申请');
       return attempt(await createPeerConnection(signal));
     }
   }
