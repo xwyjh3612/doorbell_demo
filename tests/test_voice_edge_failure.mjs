@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {
+  classifyLongCallTermination,
+  unexpectedTransportFailure,
+} from '../tools/voice-stability/edge-failure.mjs';
+
+test('a peer close after media loss is not reported as an ESP32 restart', () => {
+  const result = classifyLongCallTermination([
+    '2026-12-16T12:53:10.982830 I (507887777) webrtc: Send A:1020341 [100:4800] Recv A:2594876 [0:0]',
+    '2026-12-16T12:53:25.615400 I (507902405) webrtc: PeerConnectionState: 1',
+  ]);
+  assert.equal(result.firmware, null);
+  assert.match(result.peerClosed, /PeerConnectionState: 1/);
+  assert.equal(unexpectedTransportFailure(0), '长通话期间 WebRTC 媒体链路断开（ESP32 串口仍在运行）');
+});
+
+test('an explicit panic remains a firmware failure', () => {
+  const result = classifyLongCallTermination([
+    'I (123) webrtc: PeerConnectionState: 8',
+    'Guru Meditation Error: Core 0 panic',
+  ]);
+  assert.match(result.firmware, /Guru Meditation/);
+  assert.match(result.peerClosed, /PeerConnectionState: 8/);
+});
+
+test('ordinary media lines do not produce a terminal classification', () => {
+  assert.deepEqual(classifyLongCallTermination([
+    'I (123) webrtc: Send A:20 [100:4800] Recv A:20 [50:2450]',
+  ]), {firmware: null, peerClosed: null});
+});

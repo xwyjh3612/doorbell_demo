@@ -11,6 +11,7 @@ import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
 import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial} from './edge-call-evidence.mjs';
 import {openEdgeUdpTrace} from './edge-udp-trace.mjs';
+import {classifyLongCallTermination,unexpectedTransportFailure} from './edge-failure.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
@@ -156,7 +157,6 @@ const audio=/Send A:-?\d+ \[([1-9]\d*):[1-9]\d*\] Recv A:-?\d+ \[([1-9]\d*):[1-9
 const deviceAnswer=/reason=local_answer/;
 const offerCached=/Offer cached, waiting for user/;
 const turnChannelEvent=/AGENT:.*(?:send Channel Bind Request|Receive Channel bind response)|WIFI_ICE: TURN (?:ChannelBind|IPv4 channel confirmed|channel renewed|using Send Indication)|USB TURN ChannelBind|USB ICE peer probe|USB TURN using Send Indication/;
-const firmwareFailure=/Brownout detector|rst:0x|Ringbuffer.*full|Error create task.*afe_open|VOICE_AFE: start result=-|Guru Meditation|Interrupt wdt timeout|PeerConnectionState: 8|DTLS: Server handshake return -0x7080|reason=webrtc_connect_failed|网络状态: 已断开|WIFI.*disconnect/i;
 const peerStats=c=>evalPage(c,async()=>{
  const peer=pc;
  if(!peer)return {state:'none',ice:'none'};
@@ -289,15 +289,23 @@ async function steadyCall(c,a){
    point.atMs=elapsed;
    previous=point;
   }
-  const fatal=lines.find(l=>/PeerConnectionState: [18](?!\d)|Guru Meditation|Interrupt wdt timeout|网络状态: 已断开/.test(l));
+  const terminal=classifyLongCallTermination(lines);
   samples.push({atMs:elapsed,...point,deviceRtp:lastMedia||null,deviceAgeMs:elapsed-lastDevice,
    browserAgeMs:elapsed-lastBrowser,statsAgeMs:elapsed-lastStats,rxAgeMs:elapsed-lastRx,txAgeMs:elapsed-lastTx,
    ...(usbRx?{usbRx}:{}),...(cellChanges.length?{cellChanges}:{}),...(deviceRxPps!==undefined?{deviceRxPps}:{}),
-   ...(fatal?{deviceFailure:fatal}:{}),...(serialRead.status==='rejected'?{serialError:String(serialRead.reason).split('\n')[0]}:{})});
-  if(fatal || (recovery && ['none','closed','failed','replaced'].includes(point.state))){
+   ...(terminal.firmware?{deviceFailure:terminal.firmware}:{}),...(terminal.peerClosed?{peerFailure:terminal.peerClosed}:{}),
+   ...(serialRead.status==='rejected'?{serialError:String(serialRead.reason).split('\n')[0]}:{})});
+  if(terminal.firmware){
    await save();
-   if(recovery)throw recovery.finish(elapsed,'call-ended');
-   throw Error('长通话期间 ESP32 媒体断开或重启');
+   throw Error('长通话期间 ESP32 硬件或网络故障');
+  }
+  if(recovery && ['none','closed','failed','replaced'].includes(point.state)){
+   await save();
+   throw recovery.finish(elapsed,'call-ended');
+  }
+  if(terminal.peerClosed){
+   await save();
+   throw Error(unexpectedTransportFailure(point.deviceAgeMs));
   }
   if(!recovery && steadyMs>=1800000 && elapsed-lastBrowser<20000 && elapsed-lastStats<20000 && elapsed-lastDevice<20000){
    const fault = elapsed-lastRx>=20000
