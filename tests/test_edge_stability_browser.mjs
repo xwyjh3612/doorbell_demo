@@ -9,19 +9,32 @@ import { waitForBrowserOffer } from '../tools/voice-stability/browser-dial.mjs';
 const { chromium } = createRequire(import.meta.url)('../build/radar-browser-tools/node_modules/playwright');
 const pageSource = process.env.VOICE_WEB_TEST_HTML || new URL('../audio_server/src/main/resources/static/index2.html', import.meta.url);
 
-test('Edge reports relay failure before emitting an offer or waiting on ESP32', {timeout: 25000}, async () => {
+test('Edge reports a DNS relay lookup failure before emitting an offer', {timeout: 25000}, async () => {
   const browser = await chromium.launch({channel:'msedge',headless:true,
     args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']});
   try {
     const page = await browser.newPage();
     const source = await readFile(pageSource, 'utf8');
     await page.route('https://voice.2811.top/index2.html*', r => r.fulfill({body:source,contentType:'text/html; charset=utf-8'}));
+    await page.addInitScript(() => {
+      window.__testIceErrors = [];
+      window.RTCPeerConnection = new Proxy(window.RTCPeerConnection, {
+        construct(target, args, newTarget) {
+          const peer = Reflect.construct(target, args, newTarget);
+          peer.addEventListener('icecandidateerror', event => window.__testIceErrors.push({
+            code: event.errorCode,
+            text: event.errorText,
+          }));
+          return peer;
+        },
+      });
+    });
     const sent = [];
     await page.routeWebSocket(/\/signaling(?:\?|$)/, socket => socket.onMessage(frame => sent.push(JSON.parse(frame).type)));
     await page.goto('https://voice.2811.top/index2.html?device=local-test');
     await page.evaluate(() => {
       registered = true;
-      iceServers = [{urls:'turn:127.0.0.1:1?transport=udp',username:'test',credential:'test'}];
+      iceServers = [{urls:'turn:turn.invalid:3478?transport=udp',username:'test',credential:'test'}];
       updateCallStatus('idle','准备就绪');
       void startCall();
     });
@@ -35,6 +48,8 @@ test('Edge reports relay failure before emitting an offer or waiting on ESP32', 
       throw Error(message);
     }, 'Edge-A'), /呼叫失败：没有取得可用的中继地址/);
     assert(!sent.includes('offer'));
+    const iceErrors = await page.evaluate(() => window.__testIceErrors);
+    assert(iceErrors.some(event => event.code === 701 && /^(?:STUN|TURN) host lookup received error\.?$/.test(event.text)));
   } finally {
     await browser.close();
   }
