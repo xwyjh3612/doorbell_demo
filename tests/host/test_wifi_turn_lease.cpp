@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -45,12 +46,17 @@ static void bind(udp_socket_t &sock, uint8_t transaction, uint8_t peer = 0xbd)
     assert(__wrap_udp_socket_sendto(&sock, &relay, request, sizeof(request)) == sizeof(request));
 }
 
-static void poll(udp_socket_t &sock, uint32_t at)
+static int receive(udp_socket_t &sock, uint32_t at)
 {
     tick = at;
     std::array<uint8_t, 1560> buf;
     esp_peer_addr_t source{};
-    __wrap_udp_socket_recvfrom_nowait(&sock, &source, buf.data(), buf.size(), true);
+    return __wrap_udp_socket_recvfrom_nowait(&sock, &source, buf.data(), buf.size(), true);
+}
+
+static void poll(udp_socket_t &sock, uint32_t at)
+{
+    receive(sock, at);
 }
 
 static void acknowledge(udp_socket_t &sock, uint8_t transaction)
@@ -98,6 +104,52 @@ static void test_unseen_renewal_is_retried()
     __wrap_udp_socket_close(&sock);
 }
 
+static void test_slow_peer_reply_retries_the_ice_probe()
+{
+    udp_socket_t sock{};
+    tick = 1000;
+
+    // A TURN Send Indication carrying the peer's authenticated ICE request is
+    // retained so it can be replayed if the peer reply is slow.
+    const std::vector<uint8_t> probe = {
+        0,0x16,0,24, 0x21,0x12,0xa4,0x42,
+        0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0x13,0,20,
+        0,1,0,0, 0x21,0x12,0xa4,0x42,
+        0x31,0,0,0,0,0,0,0,0,0,0,0,
+    };
+    assert(probe.size() == 44);
+    assert(IceUdpInbox::is_peer_binding_probe(std::string_view(
+        reinterpret_cast<const char *>(probe.data()), probe.size())));
+    assert(__wrap_udp_socket_sendto(&sock, &relay, probe.data(), probe.size()) == int(probe.size()));
+
+    bind(sock, 8);
+    incoming.clear();
+    incoming.push_back({1,9,0,0,0x21,0x12,0xa4,0x42,8,0,0,0,0,0,0,0,0,0,0,0});
+    assert(receive(sock, 1000) == 0);
+
+    // The peer takes longer than the old 500 ms window. Retry the original
+    // probe after a quarter second, then keep ChannelBind success deferred.
+    assert(receive(sock, 1249) == 0);
+    const auto probes_before_retry = std::count(packets.begin(), packets.end(), probe);
+    assert(receive(sock, 1250) == 0);
+    assert(std::count(packets.begin(), packets.end(), probe) == probes_before_retry + 1);
+    assert(packets.back() == probe);
+    assert(receive(sock, 1900) == 0);
+
+    const std::vector<uint8_t> peer_reply = {
+        0,0x17,0,24, 0x21,0x12,0xa4,0x42,
+        0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0x13,0,20,
+        1,1,0,0, 0x21,0x12,0xa4,0x42,
+        0x41,0,0,0,0,0,0,0,0,0,0,0,
+    };
+    incoming.push_back(peer_reply);
+    assert(receive(sock, 2000) == int(peer_reply.size()));
+    assert(receive(sock, 2000) == 20);
+    __wrap_udp_socket_close(&sock);
+}
+
 int main()
 {
     relay.family = AF_INET;
@@ -139,5 +191,6 @@ int main()
     assert(!media_uses_indication(sock, relay));
 
     test_unseen_renewal_is_retried();
-    puts("PASS: Wi-Fi preserves RTP on an expired channel with an unseen renewal, without duplicating or moving audio");
+    test_slow_peer_reply_retries_the_ice_probe();
+    puts("PASS: Wi-Fi retries slow peer ICE probes and preserves RTP across an unseen TURN renewal");
 }

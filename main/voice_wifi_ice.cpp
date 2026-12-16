@@ -1,5 +1,6 @@
 #include "ml307_udp_socket.h"
 #include "ice_udp_inbox.h"
+#include "ice_peer_probe_retry.h"
 #include "turn_channel_retry.h"
 #include "turn_channel_route.h"
 #include "esp_log.h"
@@ -15,7 +16,7 @@
 
 namespace {
 constexpr char tag[] = "WIFI_ICE";
-constexpr uint32_t grace_ms = 500;
+constexpr uint32_t grace_ms = IcePeerProbeRetry::grace_ms;
 constexpr uint32_t channel_refresh_delay_ms = 540500;
 constexpr size_t wire_capacity = 1560;
 constexpr int turn_response_capacity = 1400;
@@ -61,6 +62,12 @@ struct ConfirmedTurnChannel {
     bool use_indication = false;
 };
 
+struct PeerProbe {
+    udp_socket_t *socket = nullptr;
+    esp_peer_addr_t relay{};
+    IcePeerProbeRetry retry;
+};
+
 // The intercom allows one active peer. Associate the window and each saved
 // datagram with its native socket, and clear them when the agent closes it.
 std::mutex guard;
@@ -73,6 +80,7 @@ DeferredHello hello;
 TurnPermission permission;
 TurnChannelRequest channel;
 ConfirmedTurnChannel confirmed;
+PeerProbe peer_probe;
 unsigned oversized_dropped;
 
 uint32_t now_ms() { return esp_timer_get_time() / 1000; }
@@ -128,6 +136,16 @@ extern "C" int __wrap_udp_socket_sendto(udp_socket_t *sock, esp_peer_addr_t *add
             }
         }
         if (route.number) return send_channel_indication(sock, addr, buf, size, route);
+    }
+    if (addr && buf && size >= 20 && IceUdpInbox::is_peer_binding_probe(
+            {reinterpret_cast<const char *>(buf), size_t(size)})) {
+        std::lock_guard<std::mutex> lock(guard);
+        if (peer_probe.socket != sock) {
+            peer_probe.socket = sock;
+            peer_probe.retry = {};
+        }
+        peer_probe.relay = *addr;
+        peer_probe.retry.sent(std::string(reinterpret_cast<const char *>(buf), size_t(size)));
     }
     if (!addr || !buf || size < 20 || buf[0] != 0 || (buf[1] != 8 && buf[1] != 9)) {
         return __real_udp_socket_sendto(sock, addr, buf, size);
@@ -234,7 +252,18 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
             }
         }
         if (owner == sock && count) {
-            waiting = !peer_replied && now_ms() - start_ms < grace_ms;
+            waiting = !peer_replied && now - start_ms < grace_ms;
+            if (waiting && peer_probe.socket == sock) {
+                const uint32_t elapsed = now - start_ms;
+                const uint32_t left = elapsed < grace_ms ? grace_ms - elapsed : 0;
+                auto packet = peer_probe.retry.retry(left);
+                if (!packet.empty()) {
+                    const int sent = __real_udp_socket_sendto(
+                        sock, &peer_probe.relay,
+                        reinterpret_cast<const uint8_t *>(packet.data()), int(packet.size()));
+                    ESP_LOGW(tag, "Wi-Fi ICE peer probe retry: %s", sent == int(packet.size()) ? "sent" : "send failed");
+                }
+            }
             if (!waiting) {
                 const auto &packet = pending[first];
                 const int size = packet.size;
@@ -327,6 +356,7 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
     if (owner != sock) return n;
     if (peer_reply) {
         peer_replied = true;
+        peer_probe.retry.stop();
         return n; // Give the agent the ICE reply before any deferred confirmation.
     }
     if (peer_replied && !count) return n;
@@ -356,6 +386,7 @@ extern "C" void __wrap_udp_socket_close(udp_socket_t *sock)
             peer_replied = window_started = false;
             first = count = 0;
         }
+        if (peer_probe.socket == sock) peer_probe = {};
         if (hello.socket == sock) hello.size = 0;
         if (permission.socket == sock) permission = {};
         if (channel.socket == sock) channel = {};
