@@ -16,6 +16,7 @@
 namespace {
 constexpr char tag[] = "WIFI_ICE";
 constexpr uint32_t grace_ms = 500;
+constexpr uint32_t channel_refresh_delay_ms = 540500;
 constexpr size_t wire_capacity = 1560;
 constexpr int turn_response_capacity = 1400;
 
@@ -47,6 +48,7 @@ struct TurnChannelRequest {
     esp_peer_addr_t relay{};
     std::array<uint8_t, 512> request{};
     int size = 0;
+    int request_size = 0;
     TurnChannelRetry retry;
     TurnChannelRoute route;
 };
@@ -137,6 +139,7 @@ extern "C" int __wrap_udp_socket_sendto(udp_socket_t *sock, esp_peer_addr_t *add
         channel.relay = *addr;
         channel.route = TurnChannelRoute::from_bind(buf, size);
         channel.size = size;
+        channel.request_size = size;
         const auto now = now_ms();
         channel.retry.sent(now);
         memcpy(channel.request.data(), buf, size);
@@ -201,15 +204,32 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
     bool waiting = false;
     {
         std::lock_guard<std::mutex> lock(guard);
+        const auto now = now_ms();
+        if (!channel.size && channel.request_size && renewing_confirmed_channel() &&
+            now - confirmed.at >= channel_refresh_delay_ms) {
+            // The vendor normally renews at 540 s, but its request does not
+            // always reach this socket wrapper. Replay the last authenticated
+            // request so the relay channel and peer permission stay alive.
+            const int sent = __real_udp_socket_sendto(
+                sock, &channel.relay, channel.request.data(), channel.request_size);
+            if (sent == channel.request_size) {
+                channel.size = channel.request_size;
+                channel.retry.sent(now);
+                ESP_LOGI(tag, "TURN ChannelBind proactive refresh sent");
+            } else {
+                ESP_LOGW(tag, "TURN ChannelBind proactive refresh send failed");
+            }
+        }
         if (channel.socket == sock && channel.size) {
-            const auto now = now_ms();
             if (channel.retry.retry_due(now)) {
                 const int sent = __real_udp_socket_sendto(sock, &channel.relay, channel.request.data(), channel.size);
                 ESP_LOGI(tag, "TURN ChannelBind retry: %s", sent == channel.size ? "sent" : "send failed");
             } else if (channel.retry.timed_out(now)) {
                 const bool renewal = renewing_confirmed_channel();
                 ESP_LOGW(tag, "TURN ChannelBind %s: no response", renewal ? "renewal" : "setup");
-                if (renewal) use_send_indications("ChannelBind renewal timed out");
+                if (renewal && TurnChannelRoute::nearing_expiry(now, confirmed.at)) {
+                    use_send_indications("ChannelBind renewal timed out");
+                }
                 // Keep the transaction so a late acknowledgement can restore ChannelData.
             }
         }

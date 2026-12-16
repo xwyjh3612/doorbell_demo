@@ -72,6 +72,32 @@ static bool media_uses_indication(udp_socket_t &sock, esp_peer_addr_t &destinati
     return true;
 }
 
+static void test_unseen_renewal_is_retried()
+{
+    udp_socket_t sock{};
+    tick = 0;
+    bind(sock, 7);
+    acknowledge(sock, 7);
+
+    // The peer agent normally renews at 540 s. If that request never reaches
+    // the socket wrapper, replay the last authenticated transaction instead
+    // of waiting until the relay channel is almost expired.
+    const auto before = packets.size();
+    poll(sock, 540499);
+    assert(packets.size() == before);
+    poll(sock, 540500);
+    assert(packets.size() == before + 1);
+    assert(packets.back().size() == 40 && packets.back()[1] == 9);
+
+    // A missing acknowledgement before the relay lease is near expiry must
+    // not force an early switch away from ChannelData.
+    poll(sock, 543500);
+    assert(!media_uses_indication(sock, relay));
+    acknowledge(sock, 7);
+    assert(!media_uses_indication(sock, relay));
+    __wrap_udp_socket_close(&sock);
+}
+
 int main()
 {
     relay.family = AF_INET;
@@ -111,5 +137,7 @@ int main()
     assert(media_uses_indication(sock, relay));
     __wrap_udp_socket_close(&sock);
     assert(!media_uses_indication(sock, relay));
+
+    test_unseen_renewal_is_retried();
     puts("PASS: Wi-Fi preserves RTP on an expired channel with an unseen renewal, without duplicating or moving audio");
 }
