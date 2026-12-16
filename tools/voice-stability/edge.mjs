@@ -11,7 +11,7 @@ import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
 import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial} from './edge-call-evidence.mjs';
 import {openEdgeUdpTrace} from './edge-udp-trace.mjs';
-import {classifyLongCallTermination,unexpectedTransportFailure,firmwareFailure} from './edge-failure.mjs';
+import {classifyLongCallTermination,unexpectedTransportFailure,firmwareFailure,isTransientRelayLookupFailure} from './edge-failure.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
@@ -30,7 +30,12 @@ const deadline=Date.parse(process.env.VOICE_TEST_END); assert(Number.isFinite(de
 const steadyFirst=process.env.VOICE_TEST_STEADY_FIRST==='1';
 const edgeOnly=process.env.VOICE_TEST_EDGE_ONLY==='1';
 const stopOnPanic=process.env.VOICE_TEST_STOP_ON_PANIC==='1';
+const transientRelayRetryDelays=[15000,45000];
+class TransientRelayRetry extends Error {
+ constructor(evidence){super(evidence.reason);this.evidence=evidence;}
+}
 if (process.env.VOICE_TEST_FIRMWARE) report.firmwareSha256=process.env.VOICE_TEST_FIRMWARE;
+report.transientRelayRetryDelaysMs=transientRelayRetryDelays;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const evalPage=(c,fn,arg)=>bounded(c.page.evaluate(fn,arg),`${c.name} 页面没有在时限内回应`);
 let traceSocket, traceUp, tracePort;
@@ -369,7 +374,7 @@ async function cleanup(a,connectedCall=false) {
 }
 let consecutiveUndelivered=0;
 const noDelivery=/^ESP32没有收到来电 offer$|^网页未?收到设备?来电$|^网页没有收到来电$|^没有全部收到可接听来电$|^设备未先开始呼出$/;
-async function run(name,fn){
+async function run(name,fn,retryTransientRelay=()=>false){
  const a=await mark(),t=Date.now(), offsets=clients.map(c=>c.history.length);
  report.current={name,start:new Date(t).toISOString()};
  await save();
@@ -412,6 +417,12 @@ async function run(name,fn){
  result.deviceTimes={ring:match ? match.ringAt : ts(lines.find(l=>offerCached.test(l)||/reason=local_ring/.test(l))),answered:ts(lines.find(l=>deviceAnswer.test(l)||/reason=peer_accepted/.test(l))),connected:ts(lines.find(l=>dtlsOk.test(l))),closed:ts(findMediaClose(lines))};
  if(!result.pass)result.serialEvidence=lines.filter(l=>!/(?:MQTT (?:UP|SUB)|\{"|psw:|user:|credential)/i.test(l)&&/通话状态切换|Offer cached|MQTT_SIG: (?:Failed to parse JSON|Recovered reordered ML307 MQTT offer)|Ml307Mqtt: Discarded .*MQTT publish|PeerConnectionState|Channel bind|USB TURN ChannelBind|USB ICE peer probe|USB TURN using Send Indication|Connection OK|LocalIndication|PeerIndication|Failed to send Permission Request|WIFI_ICE:|VOICE_USB_(?:UDP|LINK):|USB_CELL_DIAG|AGENT:.*(?:Send allocate now|Failed to receive request|Failed to recv retry)|ICE 应答|(?:ICE|DTLS) 控制包|DTLS:|AT_(?:RX_)?DIAG|UART.*overflow|Panic|Guru Meditation|AFE.*full|webrtc_connect_failed|network_4g: 网络状态|Send A:|关闭媒体连接|远端挂断收尾完成|Disconnecting/.test(l)).slice(-85);
  result.endpoints=await Promise.all(clients.map(async(c,i)=>({name:c.name,state:await state(c).catch(error=>({error:error.message})),signals:c.history.slice(offsets[i]).filter(m=>!['ice_response','ice_request','candidate','telemetry'].includes(m.type)),errors:c.errors.slice()})));
+ if(!result.pass&&isTransientRelayLookupFailure(result)&&retryTransientRelay()){
+  const evidence={reason:result.reason,durationMs:result.durationMs,iceErrors:result.iceErrors,endpoints:result.endpoints,
+   deviceTimes:result.deviceTimes,serialEvidence:result.serialEvidence,firmware:result.firmware};
+  delete report.current;await save();
+  throw new TransientRelayRetry(evidence);
+ }
  if (report.rounds.length%5===0 && (await state(clients[0])).peer==='none') {
   const heapAnchor=await mark().catch(()=>'');
   await command('i').catch(()=>{});await sleep(500);
@@ -577,6 +588,9 @@ try {
  }
  const active=(reserveMs=35000)=>Date.now()+reserveMs<deadline && !stopping();
  const attempt=async(name,fn,reserveMs)=>{
+ const roundName=`${++i}. ${name}`;
+ let transientRetry=0;
+ for(;;){
   for(const c of clients){
    await recoverPage(c,openPage,async event=>{
     (report.runnerErrors??=[]).push({...event,scenario:name,detail:event.reason,
@@ -585,9 +599,22 @@ try {
    });
    if(!active(reserveMs))return false;
   }
-  try{if(await run(`${++i}. ${name}`,fn)===false)return false;}
-  catch(error){report.runnerErrors??=[];report.runnerErrors.push({at:new Date().toISOString(),scenario:name,reason:error.message.split('\n')[0]});delete report.current;await save();await idleFor(20000);}
-  return true;
+  try{
+   if(await run(roundName,fn,()=>transientRetry<transientRelayRetryDelays.length)===false)return false;
+   return true;
+  }catch(error){
+   if(error instanceof TransientRelayRetry&&transientRetry<transientRelayRetryDelays.length){
+    const retryAfterMs=transientRelayRetryDelays[transientRetry++];
+    (report.transientRelayRetries??=[]).push({at:new Date().toISOString(),scenario:name,round:roundName,
+     attempt:transientRetry,retryAfterMs,...error.evidence});
+    await save();
+    await idleFor(retryAfterMs);
+    continue;
+   }
+   report.runnerErrors??=[];report.runnerErrors.push({at:new Date().toISOString(),scenario:name,reason:error.message.split('\n')[0]});delete report.current;await save();await idleFor(20000);
+   return true;
+  }
+ }
  };
  const targetShort=Number(process.env.VOICE_TEST_ROUNDS||100);
  const testLong=async(deviceCalls)=>{

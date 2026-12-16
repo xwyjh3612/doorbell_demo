@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
   classifyLongCallTermination,
+  isTransientRelayLookupFailure,
   unexpectedTransportFailure,
 } from '../tools/voice-stability/edge-failure.mjs';
 
@@ -28,4 +29,31 @@ test('ordinary media lines do not produce a terminal classification', () => {
   assert.deepEqual(classifyLongCallTermination([
     'I (123) webrtc: Send A:20 [100:4800] Recv A:20 [50:2450]',
   ]), {firmware: null, peerClosed: null});
+});
+
+test('a relay failure caused by a 701 host lookup error can be retried', () => {
+  assert.equal(isTransientRelayLookupFailure({
+    pass: false,
+    reason: '呼叫失败：没有取得可用的中继地址',
+    iceErrors: [
+      {endpoint: 'Edge-A', events: []},
+      {endpoint: 'Edge-B', events: [
+        {code: 701, text: 'STUN host lookup received error.'},
+        {code: 701, text: 'TURN host lookup received error.'},
+      ]},
+    ],
+  }), true);
+});
+
+test('relay allocation and media failures are not hidden by the DNS retry', () => {
+  assert.equal(isTransientRelayLookupFailure({
+    pass: false,
+    reason: '呼叫失败：没有取得可用的中继地址',
+    iceErrors: [{endpoint: 'Edge-A', events: [{code: 701, text: 'TURN allocate timeout.'}]}],
+  }), false);
+  assert.equal(isTransientRelayLookupFailure({
+    pass: false,
+    reason: 'ESP32 在媒体连接阶段报错',
+    iceErrors: [{endpoint: 'Edge-A', events: [{code: 701, text: 'TURN host lookup received error.'}]}],
+  }), false);
 });
