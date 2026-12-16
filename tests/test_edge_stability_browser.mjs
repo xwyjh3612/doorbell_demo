@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { recoverPage } from '../tools/voice-stability/browser-health.mjs';
 import { waitForBrowserOffer } from '../tools/voice-stability/browser-dial.mjs';
+import { isTransientRelayLookupFailure } from '../tools/voice-stability/edge-failure.mjs';
 
 const { chromium } = createRequire(import.meta.url)('../build/radar-browser-tools/node_modules/playwright');
 const pageSource = process.env.VOICE_WEB_TEST_HTML || new URL('../audio_server/src/main/resources/static/index2.html', import.meta.url);
@@ -50,6 +51,11 @@ test('Edge reports a DNS relay lookup failure before emitting an offer', {timeou
     assert(!sent.includes('offer'));
     const iceErrors = await page.evaluate(() => window.__testIceErrors);
     assert(iceErrors.some(event => event.code === 701 && /^(?:STUN|TURN) host lookup received error\.?$/.test(event.text)));
+    assert.equal(isTransientRelayLookupFailure({
+      pass: false,
+      reason: '呼叫失败：没有取得可用的中继地址',
+      iceErrors: [{endpoint: 'Edge-A', events: iceErrors}],
+    }), true);
   } finally {
     await browser.close();
   }
