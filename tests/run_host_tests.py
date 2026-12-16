@@ -222,6 +222,21 @@ def production_function(text, signature):
         end += 1
     return text[start:end]
 
+# A connected call can lose MQTT while RTP continues. Compile the production
+# Wi-Fi worker to prove it reconnects the signaling session during that state
+# without reinitializing the WebRTC peer.
+wifi_signaling_source = (root / "main/voice_wifi_signaling.cpp").read_text(encoding="utf-8")
+wifi_connect = production_function(wifi_signaling_source, "static bool connect_session(")
+wifi_worker = production_function(wifi_signaling_source, "void worker(")
+(output / "wifi_signaling_reconnect_under_test.inc").write_text(
+    wifi_connect + "\n" + wifi_worker, encoding="utf-8")
+wifi_reconnect_binary = output / ("test_wifi_signaling_reconnect.exe" if sys.platform == "win32" else "test_wifi_signaling_reconnect")
+wifi_reconnect_command = ota_command[:2] if Path(compiler).stem == "zig" else ota_command[:1]
+wifi_reconnect_command += ["-std=c++20", "-I", str(root / "main"), "-I", str(output),
+                           str(root / "tests/host/test_wifi_signaling_reconnect.cpp"), "-o", str(wifi_reconnect_binary)]
+subprocess.run(wifi_reconnect_command, check=True, cwd=root)
+subprocess.run([str(wifi_reconnect_binary)], check=True, cwd=root, timeout=10)
+
 network_source = (root / "main/network_4g.cpp").read_text(encoding="utf-8")
 for name, text, signature in (
     ("mqtt_network_init_under_test.inc", network_source, "static bool connect_mqtt("),
@@ -235,6 +250,13 @@ for name, text, signature in (
     ("mqtt_close_call_under_test.inc", signaling_source, "void mqtt_sig_close_call(void)\n{"),
 ):
     (output / name).write_text(production_function(text, signature), encoding="utf-8")
+(output / "mqtt_handle_speaker_under_test.inc").write_text(
+    production_function(signaling_source, "static bool speaker_id_valid(") + "\n" +
+    production_function(signaling_source, "static void handle_speaker_control("), encoding="utf-8")
+(output / "mqtt_message_handler_under_test.inc").write_text(
+    production_function(signaling_source,
+                        "static void mqtt_message_handler(const std::string& topic, const std::string& payload, "
+                        "const Mqtt::FragmentOffsets& fragments)\n{"), encoding="utf-8")
 mqtt_binary = output / ("test_mqtt_recovery.exe" if sys.platform == "win32" else "test_mqtt_recovery")
 json_dir = Path(idf) / "components/json/cJSON"
 json_object = output / "cjson.o"

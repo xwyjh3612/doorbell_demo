@@ -118,14 +118,37 @@ public:
 WifiMqtt mqtt;
 std::atomic<bool> managed_ready{false};
 
+static bool connect_session(const std::string &target, bool managed, bool new_session,
+                            std::string &connected_host)
+{
+    if (!new_session) return true;
+    const auto *cfg=app_config_get();
+    // Legacy AT login sends mqtt_password as username and no password.
+    // Preserve that broker login with a device-specific MQTT client ID.
+    bool ok=mqtt.Connect(target,managed?8883:cfg->mqtt_port,cfg->device_id,
+                         managed?cfg->mqtt_user:cfg->mqtt_password,
+                         managed?cfg->mqtt_password:"");
+    connected_host=ok?target:"";
+    if (managed && ok) {
+        const std::string path=std::string(cfg->base_topic)+"/"+cfg->device_id;
+        ok=mqtt.Subscribe(path+"/manage/down",1)&&mqtt.Subscribe(path+"/down",1);
+        if (!ok) {
+            mqtt.Disconnect();
+            connected_host.clear();
+        }
+    }
+    return ok;
+}
+
 void worker(void *)
 {
     const bool managed=voice_server_managed();
     using Policy=VoiceServerSwitchPolicy;
     Policy policy(*voice_server_records().previous);
     std::string candidate, connected_host;
-    uint64_t next_health=0;
+    uint64_t next_health=0, next_active_reconnect=0;
     unsigned missed=0;
+    unsigned active_reconnect_failures=0;
     unsigned link_epoch=0;
     bool restored=false, clock_started=false;
     for (;;) {
@@ -133,17 +156,68 @@ void worker(void *)
         const auto current_epoch=voice_wifi_link_epoch();
         if (link_epoch!=current_epoch) {
             mqtt.Disconnect(); connected_host.clear(); managed_ready.store(false);
+            next_active_reconnect=0; active_reconnect_failures=0;
             link_epoch=current_epoch;
         }
-        if (managed && webrtc_get_call_state()==CALL_STATE_IDLE && !ota_is_in_progress())
+        const auto call_state=webrtc_get_call_state();
+        const bool call_busy=call_state!=CALL_STATE_IDLE;
+        if (managed && !call_busy && !ota_is_in_progress())
             voice_server_ble_tick(policy.recovery_requested());
         if (!voice_wifi_ready()) continue;
         if (!clock_started) {
             esp_sntp_config_t sntp=ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
             clock_started=esp_netif_sntp_init(&sntp)==ESP_OK;
         }
-        if (webrtc_get_call_state()!=CALL_STATE_IDLE || ota_is_in_progress()) continue;
+        if (ota_is_in_progress()) continue;
         const auto now=esp_timer_get_time()/1000;
+        if (call_busy) {
+            // Losing MQTT during an active call used to strand the device:
+            // RTP continued while incoming bye/offers could no longer arrive.
+            // Recover the broker transport and subscriptions without touching
+            // the established WebRTC peer or switching signaling servers.
+            if (mqtt.IsConnected()) {
+                if (managed && !managed_ready.load()) {
+                    const auto *cfg=app_config_get();
+                    const std::string path=std::string(cfg->base_topic)+"/"+cfg->device_id;
+                    if (mqtt.Subscribe(path+"/manage/down",1)&&mqtt.Subscribe(path+"/down",1)) {
+                        managed_ready.store(true);
+                        mqtt_sig_transport_ready();
+                    } else {
+                        mqtt.Disconnect(); connected_host.clear();
+                    }
+                }
+                continue;
+            }
+            if (now<next_active_reconnect) continue;
+            const auto *cfg=app_config_get();
+            std::string target;
+            if (!managed) {
+                target=cfg->mqtt_host;
+            } else {
+                const auto records=voice_server_records();
+                target=connected_host.empty()?records.active:connected_host;
+            }
+            managed_ready.store(false);
+            const bool ok=connect_session(target,managed,true,connected_host);
+            if (managed && ok) {
+                managed_ready.store(true);
+                mqtt_sig_transport_ready();
+            }
+            if (ok) {
+                active_reconnect_failures=0;
+                next_active_reconnect=0;
+                ESP_LOGI(tag,"通话中 MQTT 已重连，信令订阅已恢复");
+            } else {
+                constexpr uint64_t delays[]={5000,10000,20000,40000,60000};
+                const auto index=active_reconnect_failures<5?active_reconnect_failures:4;
+                next_active_reconnect=now+delays[index];
+                if (active_reconnect_failures<5) ++active_reconnect_failures;
+                ESP_LOGW(tag,"通话中 MQTT 重连失败，将退避重试");
+            }
+            continue;
+        }
+        active_reconnect_failures=0;
+        next_active_reconnect=0;
         if (managed) {
             if (candidate.empty()) {
                 auto incoming=voice_server_take_candidate();
@@ -169,18 +243,8 @@ void worker(void *)
         const std::string target=!managed ? cfg->mqtt_host : probe.target==Policy::Target::Candidate ? candidate :
                                  probe.target==Policy::Target::Previous ? records.previous : records.active;
         const bool new_session=!mqtt.IsConnected() || connected_host!=target;
-        bool ok=!new_session;
-        if (new_session) {
-            // Legacy AT login sends mqtt_password as username and no password.
-            // Preserve that broker login with a device-specific MQTT client ID.
-            ok=mqtt.Connect(target,managed?8883:cfg->mqtt_port,cfg->device_id,
-                            managed?cfg->mqtt_user:cfg->mqtt_password,managed?cfg->mqtt_password:"");
-            connected_host=ok?target:"";
-        }
+        bool ok=connect_session(target,managed,new_session,connected_host);
         if (managed && ok) {
-            const std::string path=std::string(cfg->base_topic)+"/"+cfg->device_id;
-            if (new_session) ok=mqtt.Subscribe(path+"/manage/down",1)&&mqtt.Subscribe(path+"/down",1);
-            if (!ok) connected_host.clear();
             ok=ok&&voice_server_verify(mqtt,target);
         }
         auto result=policy.finish_probe(esp_timer_get_time()/1000,probe.ticket,

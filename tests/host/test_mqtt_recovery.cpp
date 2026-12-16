@@ -87,9 +87,14 @@ struct AtUart {
 #include "mqtt_client_header_under_test.inc"
 #include "mqtt_client_under_test.inc"
 #include "mqtt_offer_recovery.h"
+#include "webrtc_mqtt.h"
+
+static call_state_t test_call_state = CALL_STATE_CONNECTED;
+extern "C" call_state_t webrtc_get_call_state(void) { return test_call_state; }
 
 struct app_config_t {
-    std::string mqtt_host = "broker.invalid", mqtt_user = "test-client", mqtt_password = "test-user", device_id="test-device";
+    std::string mqtt_host = "broker.invalid", mqtt_user = "test-client", mqtt_password = "test-user";
+    const char *device_id = "test-device";
     int mqtt_port = 1883;
 };
 app_config_t* app_config_get() { static app_config_t config; return &config; }
@@ -127,8 +132,28 @@ static unsigned restarts, network_ready_events;
 struct CallControlGuard {};
 using esp_peer_signaling_handle_t = void*;
 esp_peer_signaling_handle_t g_mqtt_sig_handle = &queued;
-enum { MQTT_SIG_EVENT_NETWORK_READY = 1 };
-void mqtt_sig_emit_event(int, void*) { ++network_ready_events; }
+enum {
+    ESP_PEER_SIGNALING_MSG_SDP,
+    ESP_PEER_SIGNALING_MSG_CANDIDATE,
+    ESP_PEER_SIGNALING_MSG_CUSTOMIZED
+};
+struct esp_peer_signaling_msg_t {
+    int type;
+    uint8_t *data;
+    int size;
+};
+enum {
+    MQTT_SIG_EVENT_NETWORK_READY = 1,
+    MQTT_SIG_EVENT_REMOTE_OFFER,
+    MQTT_SIG_EVENT_REMOTE_ANSWER,
+    MQTT_SIG_EVENT_REMOTE_REJECT,
+    MQTT_SIG_EVENT_REMOTE_CLOSE
+};
+static std::vector<int> signaling_events;
+void mqtt_sig_emit_event(int event, void*) {
+    signaling_events.push_back(event);
+    if (event == MQTT_SIG_EVENT_NETWORK_READY) ++network_ready_events;
+}
 void mqtt_sig_restart() {
     assert(!Network4g::modem->uart->receiving);
     ++restarts;
@@ -145,14 +170,31 @@ struct mqtt_sig_t {
     const char *device_id = "test-device";
     time_t pending_bye_at = 0;
     char incoming_offer_from[32] = "caller";
+    char *pending_sdp = nullptr;
+    bool pending_offer_waiting = false;
+    char *pending_candidates[10]{};
+    int pending_candidate_count = 0;
+    struct {
+        int (*on_msg)(esp_peer_signaling_msg_t *, void *) = nullptr;
+        void *ctx = nullptr;
+    } cfg;
 };
+enum class SdpDirection { Disabled, Offer, Answer };
+static void set_sdp_direction(mqtt_sig_t *, SdpDirection) {}
+static void mqtt_sig_apply_ice(mqtt_sig_t *, const char *, const char *, const char *) {}
 void get_up_topic(char *topic, size_t size) { snprintf(topic, size, "up"); }
+void get_down_topic(char *topic, size_t size) { snprintf(topic, size, "test/voice/test-device/down"); }
 void mqtt_sig_cancel_negotiation() {}
 #define CONFIG_VOICE_WIFI_TRANSPORT 1
 #include "mqtt_publish_bye_under_test.inc"
 #include "mqtt_flush_bye_under_test.inc"
 #include "mqtt_close_call_under_test.inc"
-#undef CONFIG_VOICE_WIFI_TRANSPORT
+#define FIRMWARE_VERSION 1
+static void media_sys_set_speaker_muted(bool) {}
+static bool media_sys_speaker_muted() { return false; }
+static void ota_start_upgrade(const char *, const char *) {}
+#include "mqtt_handle_speaker_under_test.inc"
+#include "mqtt_message_handler_under_test.inc"
 
 static void drain() {
     while (!queued.empty()) {
@@ -355,4 +397,12 @@ int main() {
     flush_pending_bye(&wifi_signaling, client);
     assert(commands_after_replay == uart->commands);
     puts("PASS: Wi-Fi offline hangup survives reconnect and replays once with its original timestamp");
+
+    client->Disconnect();
+    assert(client->Connect("host",1883,"id","user",""));
+    drain();
+    signaling_events.clear();
+    mqtt_message_handler("test/voice/test-device/down", R"({"type":"bye","from":"caller"})", {});
+    assert(signaling_events == std::vector<int>{MQTT_SIG_EVENT_REMOTE_CLOSE});
+    puts("PASS: an inbound bye received after the post-disconnect reconnect reaches call control");
 }
