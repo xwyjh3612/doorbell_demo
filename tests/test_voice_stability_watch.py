@@ -82,6 +82,32 @@ class SerialMaintenanceTest(unittest.TestCase):
         self.assertEqual(len(self.watch.state['issues']), 1)
         self.assertEqual(self.watch.state['issues'][0]['count'], 1)
 
+    def test_idle_serial_silence_is_probed_before_declaring_an_outage(self):
+        status = io.StringIO(json.dumps({'connected': True, 'lines': []}))
+        accepted = io.StringIO('')
+        with patch.object(watch_module, 'open_direct', side_effect=[status, accepted]) as bridge:
+            self.watch.poll_console(121)
+        self.assertEqual(self.watch.state['issues'], [])
+        self.assertTrue(self.watch.online)
+        self.assertEqual(bridge.call_count, 2)
+        self.assertEqual(bridge.call_args_list[1].args[0].data, b'{"command":"i"}')
+        self.assertEqual(bridge.call_args_list[1].args[0].method, 'POST')
+
+        self.poll(130, connected=True, lines=[watch_module.stamp(122) + ' esp>'])
+        self.assertTrue(self.watch.online)
+        self.assertEqual(self.watch.state['issues'], [])
+
+    def test_unanswered_idle_probe_still_alerts_after_the_probe_window(self):
+        status = io.StringIO(json.dumps({'connected': True, 'lines': []}))
+        accepted = io.StringIO('')
+        with patch.object(watch_module, 'open_direct', side_effect=[status, accepted]):
+            self.watch.poll_console(121)
+        self.assertEqual(self.watch.state['issues'], [])
+
+        self.poll(152, connected=True)
+        self.assertEqual(len(self.watch.state['issues']), 1)
+        self.assertIn('未在主动探活后产生新串口日志', self.watch.state['issues'][0]['reason'])
+
     def test_maintenance_marker_does_not_hide_an_outage_during_a_call(self):
         self.watch.maintenance = True
         self.watch.proc = object()

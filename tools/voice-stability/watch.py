@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 import time
-from urllib.request import ProxyHandler, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 
@@ -148,6 +148,8 @@ class Watch:
         self.client = None
         self.last_sample = None
         self.last_console = 0
+        self.console_probe_sent = False
+        self.console_probe_at = 0
         self.serial_cursor = 0
         self.throttled_until = 0
         self.invalid = False
@@ -272,6 +274,7 @@ class Watch:
         planned = self.maintenance and not (self.proc or self.adopt or self.previous)
         if planned and not self.serial_paused:
             self.reset()
+        saw_line = False
         try:
             with open_direct(BRIDGE, timeout=3) as response:
                 data = json.load(response)
@@ -284,12 +287,37 @@ class Watch:
                 if at <= self.serial_cursor:
                     continue
                 self.serial_cursor = at
+                saw_line = True
                 if len(parts) > 1 and serial_fault(parts[1], planned):
                     self.reset()
                     self.issue('ESP32 串口', re.sub(r'^\w \(\d+\) ', '', parts[1]), self.report_path)
             connected = bool(data.get('connected'))
-            self.online = connected and now - self.serial_cursor < 30
+            silence = now - self.serial_cursor
+            self.online = connected and silence < 30
             detail = '设备没有新串口日志' if connected else '串口桥未连接设备'
+            if self.console_probe_sent and not saw_line:
+                detail = '设备未在主动探活后产生新串口日志'
+            if saw_line:
+                self.console_probe_sent = False
+                self.console_probe_at = 0
+            # An idle device can legitimately stop printing for more than 30
+            # seconds. Ask the bridge for a read-only status dump before
+            # turning that silence into an outage. A healthy response arrives
+            # as new serial lines on the next poll.
+            if (connected and not planned and not self.outage
+                    and silence >= 20 and not self.console_probe_sent):
+                probe = Request(BRIDGE, data=b'{"command":"i"}',
+                                headers={'Content-Type': 'application/json'}, method='POST')
+                try:
+                    with open_direct(probe, timeout=3) as response:
+                        response.read()
+                    self.console_probe_sent = True
+                    self.console_probe_at = now
+                    detail = '设备没有新串口日志，已主动探活并等待响应'
+                except (OSError, ValueError, HTTPException) as error:
+                    self.console_probe_sent = True
+                    self.console_probe_at = now
+                    detail = f'主动串口探活失败：{concise(error)}'
         except (OSError, ValueError, HTTPException) as error:
             self.online = False
             detail = f'本机串口桥请求失败：{concise(error)}'
@@ -297,7 +325,8 @@ class Watch:
             # Give the bridge the normal recovery window after maintenance.
             self.last_console = now
             self.outage = False
-        elif now - self.last_console >= 30 and not self.outage:
+        elif (not (self.console_probe_sent and now - self.console_probe_at < 20)
+              and now - self.last_console >= 30 and not self.outage):
             self.reset()
             self.issue('测试环境', f'COM13 监测中断超过 30 秒（{detail}）', self.report_path)
             self.outage = True
