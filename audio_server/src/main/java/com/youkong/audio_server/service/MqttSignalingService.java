@@ -5,6 +5,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.youkong.audio_server.dto.SignalingMessage;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
+import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttException;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
@@ -38,6 +39,21 @@ public class MqttSignalingService {
 
     @Value("${spring.mqtt.client-id:mqttSignalingService}")
     private String clientId;
+
+    @Value("${spring.mqtt.username:}")
+    private String mqttUsername;
+
+    @Value("${spring.mqtt.password:}")
+    private String mqttPassword;
+
+    @Value("${spring.mqtt.connection-timeout:30}")
+    private int mqttConnectionTimeout;
+
+    @Value("${spring.mqtt.keep-alive-interval:60}")
+    private int mqttKeepAliveInterval;
+
+    @Value("${spring.mqtt.clean-session:true}")
+    private boolean mqttCleanSession;
 
     @Value("${spring.mqtt.qos:1}")
     private int qos;
@@ -188,11 +204,27 @@ public class MqttSignalingService {
     private void initMqttClient() {
         try {
             mqttClient = new MqttClient(brokerUrl, clientId + "-publisher", null);
-            mqttClient.connect();
+            mqttClient.connect(buildPublisherConnectOptions());
             log.info("MQTT 发布客户端初始化成功");
         } catch (MqttException e) {
             log.error("MQTT 发布客户端初始化失败: {}", e.getMessage());
         }
+    }
+
+    MqttConnectOptions buildPublisherConnectOptions() {
+        MqttConnectOptions options = new MqttConnectOptions();
+        options.setServerURIs(brokerUrl.split(","));
+        if (mqttUsername != null && !mqttUsername.isEmpty()) {
+            options.setUserName(mqttUsername);
+        }
+        if (mqttPassword != null && !mqttPassword.isEmpty()) {
+            options.setPassword(mqttPassword.toCharArray());
+        }
+        options.setConnectionTimeout(mqttConnectionTimeout);
+        options.setKeepAliveInterval(mqttKeepAliveInterval);
+        options.setCleanSession(mqttCleanSession);
+        options.setAutomaticReconnect(true);
+        return options;
     }
 
     /**
