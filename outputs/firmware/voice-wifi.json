@@ -1,13 +1,13 @@
 {
-  "app_offset": "0x10000",
-  "note": "App image only. Verify device partitions and preserve NVS/OTA selection before flashing.",
-  "sha256": "58c1a26ada4e511f649a3ae2c057d16aeb5fbde64f45fab9c98b928fa02da839",
-  "built_at": "2026-12-17T08:00:44.2745093+08:00",
-  "variant": "voice",
+  "size": 3115968,
   "transport": "wifi",
   "radar": false,
-  "power_monitor": false,
+  "variant": "voice",
+  "app_offset": "0x10000",
+  "built_at": "2026-12-18T18:01:40.9381825+08:00",
+  "note": "App image only. Verify device partitions and preserve NVS/OTA selection before flashing.",
   "radar60": false,
-  "size": 3113072,
-  "status_indicator": false
+  "power_monitor": false,
+  "status_indicator": false,
+  "sha256": "6353c9c800fe2ea82380db8b04be0aadadb010b0abbe6fdc104b87972a30fa86"
 }
