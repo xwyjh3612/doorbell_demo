@@ -11,7 +11,7 @@ import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
 import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial} from './edge-call-evidence.mjs';
 import {openEdgeUdpTrace} from './edge-udp-trace.mjs';
-import {classifyLongCallTermination,unexpectedTransportFailure,firmwareFailure,isTransientRelayLookupFailure} from './edge-failure.mjs';
+import {classifyLongCallTermination,unexpectedTransportFailure,firmwareFailure,isTransientRelayLookupFailure,relayPreflightFailure} from './edge-failure.mjs';
 import {MqttDeviceRelay} from './mqtt-device-relay.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
@@ -51,6 +51,32 @@ if (process.env.VOICE_TEST_FIRMWARE) report.firmwareSha256=process.env.VOICE_TES
 report.transientRelayRetryDelaysMs=transientRelayRetryDelays;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const evalPage=(c,fn,arg)=>bounded(c.page.evaluate(fn,arg),`${c.name} 页面没有在时限内回应`);
+const probeRelay=c=>bounded(c.page.evaluate(async timeoutMs=>{
+ const started=Date.now();
+ const servers=browserIceServers(await getIceServers());
+ const urls=servers.flatMap(server=>Array.isArray(server.urls)?server.urls:[server.urls]);
+ const candidates=[],errors=[];
+ const peer=new RTCPeerConnection({iceServers:servers,iceTransportPolicy:'relay'});
+ try{
+  peer.addEventListener('icecandidateerror',event=>errors.push({
+   code:event.errorCode,text:event.errorText,url:event.url
+  }));
+  peer.addEventListener('icecandidate',event=>{
+   const candidate=event.candidate;
+   if(candidate?.type==='relay'&&isPublicRelayIPv4(candidate.address))candidates.push({
+    protocol:candidate.protocol,address:candidate.address,port:candidate.port
+   });
+  });
+  peer.addTransceiver('audio',{direction:'sendrecv'});
+  await peer.setLocalDescription(await peer.createOffer());
+  while(!candidates.length&&peer.iceGatheringState!=='complete'&&Date.now()-started<timeoutMs){
+   await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  return {durationMs:Date.now()-started,urls,candidates,errors,gatheringState:peer.iceGatheringState};
+ }finally{
+  peer.close();
+ }
+},9000),`${c.name} ICE 预检没有在时限内回应`,12000);
 let traceSocket, traceUp, tracePort;
 if(process.env.VOICE_TEST_TRACE_RTP==='1'){
  traceUp=createSocket('udp4');traceSocket=createSocket('udp4');
@@ -584,6 +610,11 @@ try {
   await e.mqttFallbackTail;
   assert(mqttIceResponse,'未缓存用于设备下行回退的 ICE 响应');
  }
+ const relayPreflight=await probeRelay(e);
+ report.relayPreflight=relayPreflight;
+ await save();
+ const relayPreflightError=relayPreflightFailure(relayPreflight);
+ assert(!relayPreflightError,relayPreflightError);
  // The registered page queries the device without changing its saved speaker setting.
  const speaker=mqttRelay ? {
   muted:Boolean((await mqttRelay.speakerState()).data?.muted),

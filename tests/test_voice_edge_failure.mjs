@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {
   classifyLongCallTermination,
   isTransientRelayLookupFailure,
+  relayPreflightFailure,
   unexpectedTransportFailure,
 } from '../tools/voice-stability/edge-failure.mjs';
 
@@ -56,4 +57,22 @@ test('relay allocation and media failures are not hidden by the DNS retry', () =
     reason: 'ESP32 在媒体连接阶段报错',
     iceErrors: [{endpoint: 'Edge-A', events: [{code: 701, text: 'TURN host lookup received error.'}]}],
   }), false);
+});
+
+test('relay preflight stops before calls when the compatibility host cannot resolve', () => {
+  assert.equal(relayPreflightFailure({
+    candidates: [],
+    errors: [{code: 701, text: 'TURN host lookup received error.'}],
+  }), '兼容 TURN 中继不可用：STUN/TURN 主机解析失败');
+});
+
+test('relay preflight accepts a public relay candidate and rejects an empty result', () => {
+  assert.equal(relayPreflightFailure({
+    candidates: [{protocol: 'udp', address: '139.129.34.198', port: 50000}],
+    errors: [],
+  }), null);
+  assert.equal(relayPreflightFailure({
+    candidates: [],
+    errors: [{code: 701, text: 'TURN allocate timeout.'}],
+  }), '网页 ICE 预检未取得公网中继地址');
 });

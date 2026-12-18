@@ -23,3 +23,12 @@ export function isTransientRelayLookupFailure(result) {
   return result.iceErrors?.some(endpoint => endpoint.events?.some(event =>
     Number(event.code) === 701 && relayHostLookupError.test(String(event.text ?? '').trim()))) ?? false;
 }
+
+export function relayPreflightFailure(result) {
+  if (result?.candidates?.length) return null;
+  const lookupFailure = result?.errors?.some(event =>
+    Number(event?.code) === 701 && relayHostLookupError.test(String(event?.text ?? '').trim()));
+  return lookupFailure
+    ? '兼容 TURN 中继不可用：STUN/TURN 主机解析失败'
+    : '网页 ICE 预检未取得公网中继地址';
+}
