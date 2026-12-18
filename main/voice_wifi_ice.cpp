@@ -77,6 +77,7 @@ uint32_t start_ms;
 std::array<Confirmation, 4> pending;
 size_t first, count;
 DeferredHello hello;
+IceClientHelloJoiner hello_joiner;
 TurnPermission permission;
 TurnChannelRequest channel;
 ConfirmedTurnChannel confirmed;
@@ -299,8 +300,19 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
     if (n <= 0) return waiting ? 0 : n;
     if (size_t(n) >= wire_capacity) return 0; // Can be a truncated datagram.
     if (addr) *addr = from;
-    const std::string_view bytes{reinterpret_cast<const char *>(wire), size_t(n)};
-    const auto payload = IceUdpInbox::for_peer(bytes, hello.bytes.size());
+    const std::string_view received{reinterpret_cast<const char *>(wire), size_t(n)};
+    std::string joined;
+    const auto join_result = hello_joiner.join(received, now_ms(), joined);
+    if (join_result == IceClientHelloJoiner::Result::pending) return 0;
+    std::string_view delivery = received;
+    if (join_result == IceClientHelloJoiner::Result::ready) {
+        if (joined.size() > wire_capacity) return 0;
+        memcpy(wire, joined.data(), joined.size());
+        memcpy(buf, joined.data(), joined.size());
+        delivery = {reinterpret_cast<const char *>(buf), joined.size()};
+        ESP_LOGI(tag, "Joined fragmented DTLS ClientHello: %d -> %u bytes", n, unsigned(joined.size()));
+    }
+    const auto payload = IceUdpInbox::for_peer(delivery, hello.bytes.size());
     if (payload.empty()) {
         std::lock_guard<std::mutex> lock(guard);
         if (oversized_dropped++ == 0) ESP_LOGW(tag, "Discarded oversized UDP datagram: %d bytes", n);
@@ -318,11 +330,12 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
         return 0;
     }
     if (payload.data() != reinterpret_cast<const char *>(buf)) memmove(buf, payload.data(), payload.size());
-    if (payload.size() != size_t(n)) {
-        ESP_LOGI(tag, "Delivered complete DTLS record: %d -> %u bytes", n, (unsigned)payload.size());
+    if (payload.size() != delivery.size()) {
+        ESP_LOGI(tag, "Delivered complete DTLS record: %u -> %u bytes",
+                 unsigned(delivery.size()), (unsigned)payload.size());
         return payload.size();
     }
-    const auto type = IceUdpInbox::stun_type(bytes);
+    const auto type = IceUdpInbox::stun_type(delivery);
     if (type == 0x0109 || type == 0x0119) {
         std::lock_guard<std::mutex> lock(guard);
         if (channel.socket == sock && channel.size && same_endpoint(channel.relay, from) &&
@@ -338,14 +351,14 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
             } else {
                 const bool renewal = renewing_confirmed_channel();
                 ESP_LOGW(tag, "TURN ChannelBind %s rejected: %u", renewal ? "renewal" : "setup",
-                         TurnChannelRoute::error_code(bytes));
+                        TurnChannelRoute::error_code(delivery));
                 if (renewal) use_send_indications("ChannelBind renewal rejected");
             }
         }
     }
-    const bool peer_reply = IceUdpInbox::peer_stun_type(bytes) == 0x0101;
-    const bool channel_confirmation = n <= int(pending[0].bytes.size()) && type == 0x0109;
-    if (!peer_reply && !channel_confirmation) return n;
+    const bool peer_reply = IceUdpInbox::peer_stun_type(delivery) == 0x0101;
+    const bool channel_confirmation = delivery.size() <= pending[0].bytes.size() && type == 0x0109;
+    if (!peer_reply && !channel_confirmation) return delivery.size();
 
     // A ChannelBind response only proves the relay is ready. If the vendor
     // agent consumes it before its peer check, it can end ICE prematurely.
@@ -353,27 +366,27 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
     std::lock_guard<std::mutex> lock(guard);
     const auto now = now_ms();
     if (!owner) owner = sock;
-    if (owner != sock) return n;
+    if (owner != sock) return delivery.size();
     if (peer_reply) {
         peer_replied = true;
         peer_probe.retry.stop();
-        return n; // Give the agent the ICE reply before any deferred confirmation.
+        return delivery.size(); // Give the agent the ICE reply before any deferred confirmation.
     }
-    if (peer_replied && !count) return n;
+    if (peer_replied && !count) return delivery.size();
     if (!window_started) {
         window_started = true;
         start_ms = now;
         ESP_LOGI(tag, "TURN confirmation arrived before peer ICE reply; waiting up to %lu ms", (unsigned long)grace_ms);
     }
-    if (now - start_ms >= grace_ms) return n;
+    if (now - start_ms >= grace_ms) return delivery.size();
     if (count == pending.size()) {
         first = (first + 1) % pending.size();
         --count;
     }
     auto &packet = pending[(first + count++) % pending.size()];
     packet.from = from;
-    packet.size = n;
-    memcpy(packet.bytes.data(), buf, n);
+    packet.size = delivery.size();
+    memcpy(packet.bytes.data(), buf, delivery.size());
     return 0;
 }
 
@@ -388,6 +401,7 @@ extern "C" void __wrap_udp_socket_close(udp_socket_t *sock)
         }
         if (peer_probe.socket == sock) peer_probe = {};
         if (hello.socket == sock) hello.size = 0;
+        hello_joiner.clear();
         if (permission.socket == sock) permission = {};
         if (channel.socket == sock) channel = {};
         if (confirmed.socket == sock) confirmed = {};

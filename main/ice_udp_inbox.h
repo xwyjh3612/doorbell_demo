@@ -146,6 +146,242 @@ private:
     std::atomic<size_t> head_{0}, tail_{0};
 };
 
+// Browsers can split the initial DTLS ClientHello across several TURN
+// datagrams. The ESP32 Wi-Fi peer library accepts the complete record only.
+// Join that one plaintext handshake record before it reaches the vendor STUN
+// parser. Later handshake and SRTP datagrams pass through untouched.
+class IceClientHelloJoiner {
+public:
+    enum class Result { passthrough, pending, ready };
+
+    Result join(std::string_view packet, uint32_t now, std::string& output) {
+        constexpr size_t record_header = 13;
+        constexpr size_t hello_header = 25;
+
+        Wrapper wrapper;
+        if (!parse_wrapper(packet, wrapper) || wrapper.size < hello_header) {
+            return Result::passthrough;
+        }
+        const auto record = packet.substr(wrapper.start, wrapper.size);
+        if (uint8_t(record[0]) != 22 || uint8_t(record[1]) != 0xfe ||
+            (uint8_t(record[2]) != 0xfd && uint8_t(record[2]) != 0xff) ||
+            u16(record, 3) != 0 || uint16_t(record[13]) != 1) {
+            return Result::passthrough;
+        }
+        const size_t total = u24(record, 14);
+        const size_t offset = u24(record, 19);
+        const size_t length = u24(record, 22);
+        if (total == length || total > max_body || length != wrapper.size - hello_header ||
+            length == 0 || offset + length > total || u16(record, 11) != wrapper.size - record_header) {
+            return Result::passthrough;
+        }
+
+        wrapper.route.seq = u16(record, 17);
+        expire(now);
+        auto *part = find(wrapper.route);
+        if (!part) {
+            part = allocate();
+            if (!part) return Result::pending;
+            part->active = true;
+            part->expires = now + lifetime_ms;
+            part->route = wrapper.route;
+            part->total = total;
+        }
+        if (part->total != total) {
+            reset(*part);
+            return Result::pending;
+        }
+
+        for (size_t i = 0; i < length; ++i) {
+            const size_t at = offset + i;
+            const uint8_t value = uint8_t(record[hello_header + i]);
+            if (seen(*part, at)) {
+                if (part->body[at] != value) {
+                    reset(*part);
+                    return Result::pending;
+                }
+                continue;
+            }
+            part->body[at] = value;
+            part->seen[at / 8] |= uint8_t(1u << (at % 8));
+            ++part->count;
+        }
+        if (offset == 0) {
+            part->header_size = hello_header;
+            for (size_t i = 0; i < hello_header; ++i) part->header[i] = uint8_t(record[i]);
+            part->prefix_size = wrapper.start;
+            for (size_t i = 0; i < wrapper.start; ++i) part->prefix[i] = uint8_t(packet[i]);
+        }
+        if (part->count != total || !part->header_size || !part->prefix_size) return Result::pending;
+
+        auto completed = *part;
+        reset(*part);
+        completed.header[11] = uint8_t((total + 12) >> 8);
+        completed.header[12] = uint8_t(total + 12);
+        put_u24(completed.header, 22, total);
+
+        output.assign(reinterpret_cast<const char *>(completed.prefix.data()), completed.prefix_size);
+        output.append(reinterpret_cast<const char *>(completed.header.data()), completed.header_size);
+        output.append(reinterpret_cast<const char *>(completed.body.data()), total);
+        if (!completed.route.indication) {
+            set_u16(output, 2, total + hello_header);
+            return Result::ready;
+        }
+
+        set_u16(output, wrapper.data_length_at, total + hello_header);
+        output.append((4 - ((output.size() - 20) & 3u)) & 3u, '\0');
+        if (completed.route.has_fingerprint) {
+            output.append("\x80\x28\x00\x04\x00\x00\x00\x00", 8);
+            set_u16(output, 2, output.size() - 20);
+            const uint32_t fingerprint = crc32(output.data(), output.size() - 8) ^ fingerprint_xor;
+            output[output.size() - 4] = char(fingerprint >> 24);
+            output[output.size() - 3] = char(fingerprint >> 16);
+            output[output.size() - 2] = char(fingerprint >> 8);
+            output[output.size() - 1] = char(fingerprint);
+        } else {
+            set_u16(output, 2, output.size() - 20);
+        }
+        return Result::ready;
+    }
+
+    void clear() {
+        for (auto &part : parts_) part = {};
+    }
+
+private:
+    static constexpr uint32_t lifetime_ms = 2000;
+    static constexpr size_t max_groups = 4;
+    static constexpr size_t max_body = 1475;
+    static constexpr uint32_t fingerprint_xor = 0x5354554e;
+
+    struct Route {
+        bool indication = false;
+        bool has_fingerprint = false;
+        uint16_t channel = 0;
+        std::array<uint8_t, 8> peer{};
+        uint16_t seq = 0;
+
+        bool operator==(const Route &other) const {
+            return indication == other.indication && channel == other.channel &&
+                   has_fingerprint == other.has_fingerprint && peer == other.peer && seq == other.seq;
+        }
+    };
+
+    struct Wrapper {
+        size_t start = 0;
+        size_t size = 0;
+        size_t data_length_at = 0;
+        Route route;
+    };
+
+    struct Partial {
+        bool active = false;
+        uint32_t expires = 0;
+        Route route;
+        size_t total = 0;
+        size_t count = 0;
+        size_t header_size = 0;
+        size_t prefix_size = 0;
+        std::array<uint8_t, 25> header{};
+        std::array<uint8_t, 64> prefix{};
+        std::array<uint8_t, max_body> body{};
+        std::array<uint8_t, (max_body + 7) / 8> seen{};
+    };
+
+    static bool parse_wrapper(std::string_view packet, Wrapper &out) {
+        if (packet.size() >= 4 && u16(packet, 0) >= 0x4000 && u16(packet, 0) <= 0x7fff) {
+            const size_t length = u16(packet, 2);
+            if (packet.size() != 4 + length && packet.size() != 4 + ((length + 3) & ~size_t(3))) return false;
+            out.start = 4;
+            out.size = length;
+            out.route.channel = u16(packet, 0);
+            return true;
+        }
+        if (packet.size() < 20 || u16(packet, 0) != 0x0017 ||
+            u16(packet, 2) != packet.size() - 20 || (u16(packet, 2) & 3) != 0 ||
+            (uint32_t(u16(packet, 4)) << 16 | u16(packet, 6)) != 0x2112a442) return false;
+
+        bool has_peer = false, has_data = false;
+        for (size_t at = 20; at + 4 <= packet.size();) {
+            const uint16_t attr = u16(packet, at), length = u16(packet, at + 2);
+            const size_t next = at + 4 + ((length + 3u) & ~3u);
+            if (next > packet.size()) return false;
+            if (attr == 0x0012) {
+                if (has_peer || has_data || length != 8 || uint8_t(packet[at + 5]) != 1) return false;
+                for (size_t i = 0; i < out.route.peer.size(); ++i) out.route.peer[i] = uint8_t(packet[at + 4 + i]);
+                has_peer = true;
+            } else if (attr == 0x0013) {
+                if (!has_peer || has_data || !length) return false;
+                out.start = at + 4;
+                out.size = length;
+                out.data_length_at = at + 2;
+                has_data = true;
+            } else if (attr == 0x8028) {
+                if (length != 4 || next != packet.size() || !has_data ||
+                    (u32(packet, at + 4) ^ fingerprint_xor) != crc32(packet.data(), at)) return false;
+                out.route.has_fingerprint = true;
+            } else {
+                return false;
+            }
+            at = next;
+        }
+        if (!has_peer || !has_data) return false;
+        out.route.indication = true;
+        return true;
+    }
+
+    static uint16_t u16(std::string_view b, size_t i) {
+        return (uint16_t(uint8_t(b[i])) << 8) | uint8_t(b[i + 1]);
+    }
+    static uint32_t u32(std::string_view b, size_t i) {
+        return (uint32_t(uint8_t(b[i])) << 24) | (uint32_t(uint8_t(b[i + 1])) << 16) |
+               (uint32_t(uint8_t(b[i + 2])) << 8) | uint8_t(b[i + 3]);
+    }
+    static size_t u24(std::string_view b, size_t i) {
+        return (size_t(uint8_t(b[i])) << 16) | (size_t(uint8_t(b[i + 1])) << 8) | uint8_t(b[i + 2]);
+    }
+    static void put_u24(std::array<uint8_t, 25> &b, size_t i, size_t value) {
+        b[i] = uint8_t(value >> 16);
+        b[i + 1] = uint8_t(value >> 8);
+        b[i + 2] = uint8_t(value);
+    }
+    static void set_u16(std::string &b, size_t i, size_t value) {
+        b[i] = char(value >> 8);
+        b[i + 1] = char(value);
+    }
+    static bool seen(const Partial &part, size_t at) {
+        return (part.seen[at / 8] & uint8_t(1u << (at % 8))) != 0;
+    }
+    static uint32_t crc32(const char *data, size_t size) {
+        uint32_t crc = 0xffffffff;
+        for (size_t i = 0; i < size; ++i) {
+            crc ^= uint8_t(data[i]);
+            for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+        return ~crc;
+    }
+    void expire(uint32_t now) {
+        for (auto &part : parts_) {
+            if (part.active && int32_t(now - part.expires) >= 0) reset(part);
+        }
+    }
+    Partial *find(const Route &route) {
+        for (auto &part : parts_) {
+            if (part.active && part.route == route) return &part;
+        }
+        return nullptr;
+    }
+    Partial *allocate() {
+        for (auto &part : parts_) {
+            if (!part.active) return &part;
+        }
+        return nullptr;
+    }
+    static void reset(Partial &part) { part = {}; }
+
+    std::array<Partial, max_groups> parts_{};
+};
+
 // Some peers reply to an ICE check after TURN confirms its local channel.
 // The device library can end ICE if it sees ChannelBind success first.
 // Hold all confirmations for the same initial window, on the receive task.

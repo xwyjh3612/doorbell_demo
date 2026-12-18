@@ -9,6 +9,68 @@ static std::string bytes(std::initializer_list<uint8_t> values) {
     return std::string(reinterpret_cast<const char*>(values.begin()), values.size());
 }
 
+static void put16(std::string &out, size_t at, size_t value) {
+    out[at] = char(value >> 8);
+    out[at + 1] = char(value);
+}
+
+static void put24(std::string &out, size_t at, size_t value) {
+    out[at] = char(value >> 16);
+    out[at + 1] = char(value >> 8);
+    out[at + 2] = char(value);
+}
+
+static uint32_t crc32(const std::string &data) {
+    uint32_t crc = 0xffffffff;
+    for (char value : data) {
+        crc ^= uint8_t(value);
+        for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+static std::string fragment(std::string_view body, size_t offset) {
+    std::string record(25 + body.size(), '\0');
+    record[0] = 22;
+    record[1] = char(0xfe);
+    record[2] = char(0xfd);
+    put16(record, 11, body.size() + 12);
+    record[13] = 1;
+    put24(record, 14, 1445);
+    put24(record, 19, offset);
+    put24(record, 22, body.size());
+    record.replace(25, body.size(), body);
+    return record;
+}
+
+static std::string channel_wrap(std::string record) {
+    std::string packet(4, '\0');
+    put16(packet, 0, 0x4001);
+    put16(packet, 2, record.size());
+    return packet + record;
+}
+
+static std::string indication_wrap(std::string record) {
+    std::string packet(20, '\0');
+    put16(packet, 0, 0x0017);
+    packet[4] = char(0x21);
+    packet[5] = char(0x12);
+    packet[6] = char(0xa4);
+    packet[7] = char(0x42);
+    packet += bytes({0, 0x12, 0, 8, 0, 1, 0x42, 0, 0, 0, 0, 0, 0, 0x13, 0, 0});
+    put16(packet, 34, record.size());
+    packet += record;
+    packet.append((4 - ((packet.size() - 20) & 3u)) & 3u, '\0');
+    packet += bytes({0x80, 0x28, 0, 4, 0, 0, 0, 0});
+    put16(packet, 2, packet.size() - 20);
+    const auto fingerprint = crc32(packet.substr(0, packet.size() - 8)) ^ 0x5354554e;
+    packet[packet.size() - 4] = char(fingerprint >> 24);
+    packet[packet.size() - 3] = char(fingerprint >> 16);
+    packet[packet.size() - 2] = char(fingerprint >> 8);
+    packet[packet.size() - 1] = char(fingerprint);
+    return packet;
+}
+
 int main() {
     const auto binding_ok = bytes({1, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
     auto turn_bind_ok = binding_ok;
@@ -114,6 +176,32 @@ int main() {
     assert(IceUdpInbox::is_dtls_control(on_channel));
     assert(!IceUdpInbox::is_dtls_control(wrapped.substr(0, wrapped.size() - 1)));
     assert(!IceUdpInbox::is_dtls_control(turn_audio));
+    std::string hello_body(1445, char(0x5a));
+    for (const auto &wrap : {channel_wrap, indication_wrap}) {
+        IceClientHelloJoiner joiner;
+        auto second = wrap(fragment(std::string_view(hello_body).substr(1175), 1175));
+        auto first = wrap(fragment(std::string_view(hello_body).substr(0, 1175), 0));
+        assert(joiner.join(second, 1000, result) == IceClientHelloJoiner::Result::pending);
+        assert(joiner.join(second, 1001, result) == IceClientHelloJoiner::Result::pending);
+        assert(joiner.join(first, 1002, result) == IceClientHelloJoiner::Result::ready);
+        assert(result == wrap(fragment(hello_body, 0)));
+    }
+
+    IceClientHelloJoiner isolated;
+    auto first_channel = channel_wrap(fragment(std::string_view(hello_body).substr(0, 1175), 0));
+    auto second_channel = channel_wrap(fragment(std::string_view(hello_body).substr(1175), 1175));
+    auto second_other = second_channel;
+    put16(second_other, 0, 0x4002);
+    assert(isolated.join(first_channel, 1000, result) == IceClientHelloJoiner::Result::pending);
+    assert(isolated.join(second_other, 1001, result) == IceClientHelloJoiner::Result::pending);
+    assert(isolated.join(second_channel, 1002, result) == IceClientHelloJoiner::Result::ready);
+
+    IceClientHelloJoiner expired;
+    assert(expired.join(first_channel, 1000, result) == IceClientHelloJoiner::Result::pending);
+    assert(expired.join(second_channel, 3001, result) == IceClientHelloJoiner::Result::pending);
+    auto plain_rtp = rtp_old;
+    assert(expired.join(plain_rtp, 3002, result) == IceClientHelloJoiner::Result::passthrough);
+
     IceUdpInbox handshake;
     for (const auto& packet : {wrapped, rtp_old, on_channel, turn_audio}) {
         if (IceUdpInbox::is_dtls_control(packet)) assert(handshake.enqueue(packet));
