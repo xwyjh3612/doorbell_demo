@@ -12,9 +12,11 @@ import {waitForBrowserOffer} from './browser-dial.mjs';
 import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial} from './edge-call-evidence.mjs';
 import {openEdgeUdpTrace} from './edge-udp-trace.mjs';
 import {classifyLongCallTermination,unexpectedTransportFailure,firmwareFailure,isTransientRelayLookupFailure} from './edge-failure.mjs';
+import {MqttDeviceRelay} from './mqtt-device-relay.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
 const bridge='http://127.0.0.1:18892';
+const device='189833342344184';
 let steadyMs=Number(process.env.VOICE_TEST_STEADY_MS || 0);
 assert(Number.isInteger(steadyMs) && (steadyMs === 0 || steadyMs >= 30000),'Invalid steady-call duration');
 const report={started:new Date().toISOString(),minRounds:Number(process.env.VOICE_TEST_ROUNDS||12),targetMinutes:Number(process.env.VOICE_TEST_MINUTES||0),...(steadyMs?{steadyMs}:{}),phase:'starting',rounds:[]};
@@ -22,6 +24,17 @@ report.longMediaRecoveryWindowMs=RECOVERY_WINDOW_MS;
 const path=process.env.VOICE_TEST_REPORT || 'build/wifi-overnight-20261201/report.json';
 const stopFile=process.env.VOICE_TEST_STOP_FILE;
 const stopping=()=>Boolean(stopFile&&existsSync(stopFile));
+const mqttFallback = process.env.VOICE_TEST_MQTT_DEVICE_FALLBACK==='1' ||
+  existsSync('build/voice-stability/mqtt-device-fallback');
+const mqttRelay = mqttFallback ? new MqttDeviceRelay('visit-repair.2811.top',device) : null;
+let mqttIceResponse = null;
+if (mqttRelay) {
+  report.mqttTransport = {
+    mode:'device-topic-fallback',
+    broker:'visit-repair.2811.top:1883',
+    reason:'online service publisher unavailable'
+  };
+}
 class MaintenanceStop extends Error {}
 const oneLong=process.env.VOICE_TEST_LONG_DIRECTION;
 const longDuration=Number(process.env.VOICE_TEST_LONG_MS||1800000);
@@ -62,7 +75,14 @@ if(process.env.VOICE_TEST_TRACE_RTP==='1'){
 const logs=async()=>{const res=await fetch(bridge,{signal:AbortSignal.timeout(2500)});assert(res.ok);const data=await res.json(); assert(data.connected,'COM13 unavailable'); return data.lines;};
 const mark=async()=>(await logs()).at(-1)||'';
 const since=async a=>(await logs()).filter(l=>l>a);
-const command=async command=>{const r=await fetch(bridge,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command}),signal:AbortSignal.timeout(2500)});assert(r.ok,'Serial bridge rejected command');};
+const command=async command=>{
+ if(mqttFallback && mqttIceResponse && /\bcmd ring\b/.test(command)){
+  await mqttRelay.publish(mqttIceResponse);
+  report.mqttTransport.iceResponsesPublished=(report.mqttTransport.iceResponsesPublished??0)+1;
+ }
+ const r=await fetch(bridge,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command}),signal:AbortSignal.timeout(2500)});
+ assert(r.ok,'Serial bridge rejected command');
+};
 const until=async (f, label, ms=12000)=>{for(let end=Date.now()+ms;Date.now()<end;){const v=await f();if(v)return v;await sleep(130);}throw Error(label);};
 const edgeUdpTrace=process.env.VOICE_TEST_REPORT && existsSync(join(dirname(dirname(resolve(path))),'edge-udp-trace'))
  ? await openEdgeUdpTrace(path).catch(error=>{report.edgeUdpTrace={status:'error',reason:error.message};return null;}) : null;
@@ -70,6 +90,43 @@ if(edgeUdpTrace) report.edgeUdpTrace={status:'capturing'};
 const edge=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--no-proxy-server','--mute-audio','--use-file-for-fake-audio-capture='+process.env.VOICE_TEST_SILENT_AUDIO,...(edgeUdpTrace?.args??[])]});
 const ff=edgeOnly?edge:await firefox.launch({headless:true,firefoxUserPrefs:{'media.navigator.streams.fake':true,'media.navigator.permission.disabled':true,...(tracePort?{'media.peerconnection.ice.loopback':true}:{})}});
 const clients=[];
+const directCalls=new Map();
+let latestDirectCall=null;
+const directCallOrder=direct=>[...directCalls.values()].sort((a,b)=>a.at-b.at);
+function finishDirectCall(direct){
+ direct.finished=true;
+ if(direct.callId)directCalls.delete(direct.callId);
+ if(direct.client.mqttDirectCall===direct)direct.client.mqttDirectCall=null;
+ if(latestDirectCall===direct)latestDirectCall=[...directCalls.values()].at(-1)??null;
+}
+if(mqttRelay)mqttRelay.onMessage(message=>{
+ if(!['answer','candidate','reject','bye'].includes(message?.type))return;
+ const byCall=message.callId?directCalls.get(message.callId):null;
+ const byTarget=message.target?clients.find(c=>c.mqttEndpoint===message.target)?.mqttDirectCall:null;
+ const established=[...directCalls.values()].find(d=>d.answered||d.connected);
+ const direct=byCall??byTarget??(message.type==='answer'?directCallOrder()[0]??latestDirectCall:
+  message.type==='candidate'?established??latestDirectCall:latestDirectCall);
+ if(!direct?.client?.deliverSignaling){
+  report.mqttTransport.unroutedUpstream??={};
+  report.mqttTransport.unroutedUpstream[message.type]=
+   (report.mqttTransport.unroutedUpstream[message.type]??0)+1;
+  return;
+ }
+ direct.client.deliverSignaling(JSON.stringify(message));
+ direct.client.recordIncoming?.(message);
+ report.mqttTransport.upstreamMessagesForwarded=
+  (report.mqttTransport.upstreamMessagesForwarded??0)+1;
+ if(message.type==='answer')direct.answered=true;
+ if(message.type==='reject' && message.data==='busy'){
+  const primary=byCall??byTarget;
+  finishDirectCall(primary??direct);
+  if(established){
+   for(const pending of directCallOrder().filter(d=>d!==established))finishDirectCall(pending);
+  }
+  return;
+ }
+ if(message.type==='bye'||message.type==='reject')finishDirectCall(direct);
+});
 const state=c=>evalPage(c,()=>({status:document.querySelector('#callStatus').textContent,peer:pc?.connectionState??'none',ice:pc?.iceConnectionState??'none',answer:!document.querySelector('#btnAnswer').disabled,hangup:!document.querySelector('#btnHangup').disabled}));
 async function add(browser,name){
  const c={browser,name};
@@ -77,10 +134,23 @@ async function add(browser,name){
  clients.push(c);
  return c;
 }
+function queueMqttFallback(c,frame,kind){
+ c.mqttFallbackTail=(c.mqttFallbackTail??Promise.resolve())
+  .then(()=>mqttRelay.publish(frame))
+  .then(()=>{
+   if(kind)report.mqttTransport[kind]=(report.mqttTransport[kind]??0)+1;
+  })
+  .catch(error=>c.errors.push(`MQTT fallback: ${error.message}`));
+}
 async function openPage(c){
  const {browser,name}=c;
  const context=await browser.newContext();const page=await context.newPage();const history=[],errors=[];
  Object.assign(c,{context,page,history,errors,captureOffer:false,releaseOffer:null,injectBundle:false,injectedBundle:false});
+ c.recordIncoming=message=>history.push({
+  dir:'in',type:message.type,t:Date.now(),id:message.callId,
+  ...(message.type==='reject'?{reason:message.data,answeredBy:message.answeredBy}:{}),
+  source:'mqtt-fallback'
+ });
  await page.addInitScript(()=>{
   window.__voiceLifecycle=[];
   window.__voiceIceErrors=[];
@@ -100,12 +170,23 @@ async function openPage(c){
  });
  page.on('crash',()=>errors.push('Edge page crashed'));
  page.on('close',()=>errors.push('Edge page closed'));
- if(name.endsWith('-B')) await page.routeWebSocket(/\/signaling(?:\?|$)/,route=>{
+ if(mqttFallback || name.endsWith('-B')) await page.routeWebSocket(/\/signaling(?:\?|$)/,route=>{
   const server=route.connectToServer();
+  c.deliverSignaling=frame=>route.send(frame);
   server.onMessage(frame=>{
+   let message;
+   try{message=JSON.parse(frame);}catch{}
+   if(mqttFallback && message?.type==='reject' && message.data==='offline'){
+    report.mqttTransport.suppressedServiceOfflineRejects=
+     (report.mqttTransport.suppressedServiceOfflineRejects??0)+1;
+    return;
+   }
+   if(mqttFallback && message?.type==='ice_response' && Array.isArray(message.iceServers)){
+    mqttIceResponse=JSON.stringify(message);
+    queueMqttFallback(c,mqttIceResponse,'iceResponsesPublished');
+   }
    if(c.injectBundle){
     try{
-     const message=JSON.parse(frame);
      const field=typeof message.data==='string'?'data':'sdp';
      if(message.type==='answer'&&typeof message[field]==='string'){
       const sdp=message[field];
@@ -122,10 +203,48 @@ async function openPage(c){
   });
   route.onMessage(frame=>{
    let type;try{type=JSON.parse(frame).type;}catch{}
+   let message;
+    try{message=JSON.parse(frame);}catch{}
+    if(mqttFallback && message?.target===device && ['reject','bye'].includes(type)){
+     const direct=message.callId?directCalls.get(message.callId):c.mqttDirectCall;
+     if(direct)finishDirectCall(direct);
+    }
+    if(mqttFallback && message?.target===device && type==='speaker_control'){
+     queueMqttFallback(c,frame);
+     return;
+    }
+    if(mqttFallback && message?.target===device && type==='offer'){
+     c.lastOfferAt=Date.now();
+     const active=[...directCalls.values()].find(d=>d.connected&&d.client!==c);
+     if(active){
+      const response={
+       type:'reject',from:device,target:message.from,data:'busy',
+       callId:message.callId,timestamp:Math.floor(Date.now()/1000)
+      };
+      c.deliverSignaling(JSON.stringify(response));
+      c.recordIncoming(response);
+      report.mqttTransport.localBusyRejects=
+       (report.mqttTransport.localBusyRejects??0)+1;
+      return;
+     }
+    }
    if(c.captureOffer && type==='offer'){
     c.captureOffer=false;c.releaseOffer=()=>server.send(frame);return;
    }
    server.send(frame);
+    if(mqttFallback && message?.target===device &&
+       ['offer','answer','candidate','reject','bye','version_query'].includes(type) &&
+       (type!=='reject'||Boolean(message.callId&&directCalls.has(message.callId)))){
+     queueMqttFallback(c,frame);
+    }
+    if(mqttFallback && type==='offer' && message?.target===device){
+     for(const stale of [...directCalls.values()])if(stale.client===c)finishDirectCall(stale);
+     const direct={client:c,endpoint:message.from,callId:message.callId,at:Date.now()};
+     c.mqttEndpoint=message.from;
+     c.mqttDirectCall=direct;
+     latestDirectCall=direct;
+     if(direct.callId)directCalls.set(direct.callId,direct);
+    }
   });
  });
  page.on('pageerror',e=>errors.push(e.message));
@@ -133,6 +252,13 @@ async function openPage(c){
   try{
    const m=JSON.parse(frame.payload);
    const event={dir,type:m.type,t:Date.now(),id:m.callId,...(m.type==='reject'?{reason:m.data,answeredBy:m.answeredBy}: {})};
+   if(mqttFallback && dir==='in'){
+    const direct=m.callId?directCalls.get(m.callId):null;
+    if(m.type==='answer'&&direct)direct.answered=true;
+    if(['bye','timeout'].includes(m.type)||m.type==='reject'&&m.data!=='offline'){
+     if(direct)finishDirectCall(direct);
+    }
+   }
    if(dir==='out'&&m.type==='offer')Object.defineProperty(event,'origin',{value:offerOrigin(m.data)});
    history.push(event);
   }catch{}
@@ -146,9 +272,11 @@ async function openPage(c){
 const click=(c,id)=>c.page.locator('#'+id).click({timeout:2200});
 async function dial(c, captured=false){
  const offset=c.history.length;
+ const started=Date.now();
+ c.lastOfferAt=0;
  await click(c,'btnCall');
  await waitForBrowserOffer(async()=>(await state(c)).status,
-  ()=>captured ? Boolean(c.releaseOffer) : c.history.slice(offset).some(m=>m.dir==='out'&&m.type==='offer'), until,c.name);
+  ()=>captured ? Boolean(c.releaseOffer) : c.lastOfferAt>=started||c.history.slice(offset).some(m=>m.dir==='out'&&m.type==='offer'), until,c.name);
 }
 async function dialTogether(callers){
  const results=await Promise.allSettled(callers.map(c=>dial(c)));
@@ -192,7 +320,10 @@ async function linked(c,a){
    const stats=await peerStats(c).catch(()=>null);
    if(stats&&stats.state!=='none')setup.samples.push({atMs:now-started,...stats});
   }
-  if(connected)return now;
+  if(connected){
+   if(c.mqttDirectCall)c.mqttDirectCall.connected=true;
+   return now;
+  }
  },'没有在时限内建立双向媒体',17000);
 }
 async function hold(c,a,connectedAt,whileActive=async()=>{}){
@@ -441,9 +572,23 @@ async function single(c,a){
 }
 const save=()=>writeReport(path,report);
 try {
+ if (mqttRelay) {
+  await mqttRelay.connect();
+  report.mqttTransport.status='connected';
+  report.mqttTransport.connectedAt=new Date().toISOString();
+ }
  const e=await add(edge,'Edge-A');
+ if (mqttRelay) {
+  const servers=await evalPage(e,()=>getIceServers());
+  assert(Array.isArray(servers)&&servers.length,'网页未取得 ICE 配置');
+  await e.mqttFallbackTail;
+  assert(mqttIceResponse,'未缓存用于设备下行回退的 ICE 响应');
+ }
  // The registered page queries the device without changing its saved speaker setting.
- const speaker=await e.page.waitForFunction(()=>typeof speakerMuted==='boolean'?{muted:speakerMuted}:null,
+ const speaker=mqttRelay ? {
+  muted:Boolean((await mqttRelay.speakerState()).data?.muted),
+  transport:'device-topic-fallback'
+ } : await e.page.waitForFunction(()=>typeof speakerMuted==='boolean'?{muted:speakerMuted}:null,
   undefined,{timeout:9000}).then(value=>value.jsonValue()).catch(error=>{
    if(error.name!=='TimeoutError')throw error;
    throw Error('设备未确认扬声器状态，已停止静音拨测');
@@ -643,7 +788,13 @@ try {
 
 } catch(error) {
  report.phase='interrupted';report.interruption=error.message;process.exitCode=1;
+ if (mqttRelay && report.mqttTransport.status!=='connected') {
+  report.mqttTransport.status='error';
+  report.mqttTransport.error=error.message.split('\n')[0];
+ }
 } finally {
+ await Promise.allSettled(clients.map(c=>c.mqttFallbackTail));
+ mqttRelay?.close();
  await Promise.allSettled([...new Set([edge,ff])].map(browser=>browser.close()));
  traceSocket?.close();traceUp?.close();
  report.finished=new Date().toISOString();
