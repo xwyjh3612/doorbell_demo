@@ -254,6 +254,15 @@ async function openPage(c){
       return;
      }
     }
+   if(type==='offer'){
+    const origin=offerOrigin(message?.data ?? message?.sdp);
+    if(!history.some(event=>event.dir==='out'&&event.type==='offer'&&
+        event.id===message?.callId&&event.origin===origin)){
+     const event={dir:'out',type,t:Date.now(),id:message?.callId};
+     Object.defineProperty(event,'origin',{value:origin});
+     history.push(event);
+    }
+   }
    if(c.captureOffer && type==='offer'){
     c.captureOffer=false;c.releaseOffer=()=>server.send(frame);return;
    }
@@ -285,7 +294,10 @@ async function openPage(c){
      if(direct)finishDirectCall(direct);
     }
    }
-   if(dir==='out'&&m.type==='offer')Object.defineProperty(event,'origin',{value:offerOrigin(m.data)});
+   if(dir==='out'&&m.type==='offer'){
+    const origin=offerOrigin(m.data ?? m.sdp);
+    if(origin)Object.defineProperty(event,'origin',{value:origin});
+   }
    history.push(event);
   }catch{}
  });});
@@ -516,8 +528,11 @@ async function steadyCall(c,a){
  await until(async()=>findMediaClose(await since(before)),'ESP32未记录媒体关闭',7000);
  return {holdMs:end-started,bidirectional:true,hangup:true,hangupMs:Date.now()-end,samples};
 }
-const waitOffer=async(a,c)=>{
- const latest=c.history.findLast(m=>m.dir==='out'&&m.type==='offer');
+const waitOffer=async(a,candidates)=>{
+ const callers=Array.isArray(candidates)?candidates:[candidates];
+ const latest=callers.flatMap(c=>c.history)
+  .filter(m=>m.dir==='out'&&m.type==='offer'&&m.origin)
+  .sort((left,right)=>right.t-left.t)[0];
  assert(latest?.origin,'拨测未记录本轮来电标识');
  const match={};
  if(report.current)report.current.offerMatch=match;
@@ -640,7 +655,16 @@ try {
   await dialTogether(clients);
   await until(()=>clients.filter(c=>reject(c,t,'busy')).length>=2,'没有向两个竞争来电返回占线',9000);
   const busy=clients.filter(c=>reject(c,t,'busy'));assert.equal(busy.length,2);
-  const winner=clients.find(c=>!busy.includes(c));await answerIncoming(a,winner);
+  const winner=clients.find(c=>!busy.includes(c));
+  const evidence={};
+  if(report.current)report.current.offerMatch=evidence;
+  const ring=await until(async()=>{
+   const lines=await since(a);
+   return lines.find(l=>offerCached.test(l))??lines.find(l=>/-> incoming, reason=remote_offer\b/.test(l));
+  },'ESP32没有确认竞争来电已响铃',3000);
+  evidence.ringAt=ring.slice(0,26);
+  await command('cmd answer');
+  await until(async()=> (await since(a)).some(l=>deviceAnswer.test(l)), '设备未执行接听');
   return {winner:winner.name,rejected:busy.map(c=>c.name),...await hold(winner,a,await linked(winner,a))};
  };
  const duringCall=async(a)=>{

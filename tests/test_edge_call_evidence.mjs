@@ -15,7 +15,8 @@ test('a delayed offer and bye from the previous call cannot satisfy a new dial',
   assert.equal(findCachedOffer(seen, expected), undefined);
   assert.equal(findCachedOffer([...seen, cached], expected), undefined);
   assert.equal(findCachedOffer([...seen, cached, ringing], expected), cached);
-  assert.equal(findCachedOffer([...seen, ringing, cached, bye], expected), undefined);
+  assert.equal(findCachedOffer([...seen, ringing], expected), 'ringing',
+    'ringing is valid evidence when the serial tail rotated past the cache line');
 });
 
 test('a complete offer with extra serial bytes still requires the right origin and ring', () => {

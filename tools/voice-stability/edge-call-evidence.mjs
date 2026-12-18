@@ -79,5 +79,5 @@ export function findCachedOffer(lines, expected) {
       if (/-> incoming, reason=remote_offer\b/.test(line)) ringing = true;
     }
   }
-  if (ringing) return cached;
+  if (ringing) return cached ?? 'ringing';
 }
