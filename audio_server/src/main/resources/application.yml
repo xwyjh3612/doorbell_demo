@@ -39,9 +39,9 @@ signaling:
 
 # ICE 服务器配置（TURN/STUN）
 # 格式: url,username,credential;url2,username2,credential2
-# 如果不配置，默认使用 Google 的免费 STUN 服务器
+# Web、App 和设备都使用后端下发的同一组 TURN 配置。
 ice:
-  servers: ""
+  servers: "turn:turn.vcall.75prc.cn:3478,youkongcall,HJbnf23oNF23BgdlNM"
 
 # OTA 升级配置
 ota:

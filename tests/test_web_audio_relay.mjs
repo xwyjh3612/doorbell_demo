@@ -4,6 +4,11 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 
 const page = readFileSync(new URL('../audio_server/src/main/resources/static/index2.html', import.meta.url), 'utf8');
+const browserIceFrom = page.indexOf('  function browserIceServers(');
+const browserIceTo = page.indexOf('  function browserRemoteSdp(', browserIceFrom);
+assert(browserIceFrom >= 0 && browserIceTo > browserIceFrom, 'Could not locate the production browser ICE function');
+const browserIceSandbox = {};
+runInNewContext(page.slice(browserIceFrom, browserIceTo), browserIceSandbox);
 const from = page.indexOf('  function audioRelayDescription(');
 const to = page.indexOf('  async function flushRemoteCandidates(', from);
 assert(from >= 0 && to > from, 'Could not locate the production ICE gathering functions');
@@ -16,6 +21,16 @@ const rtp = 'a=candidate:0 1 UDP 92217343 192.0.2.10 50001 typ relay raddr 0.0.0
 const privateRelay = rtp.replace('192.0.2.10 50001', '172.17.145.129 49026');
 const publicRelay = rtp.replace('192.0.2.10', '139.129.34.198');
 const makeSdp = (port, ...lines) => ['v=0', `m=audio ${port} UDP/TLS/RTP/SAVPF 109`, 'a=rtcp-mux', ...lines, ''].join('\r\n');
+
+test('uses the TURN endpoint issued by signaling without rewriting it', () => {
+  const servers = [{
+    urls: ['stun:turn.vcall.75prc.cn:3478', 'turn:turn.vcall.75prc.cn:3478'],
+    username: 'youkongcall',
+    credential: 'test-credential',
+  }];
+  assert.deepEqual(browserIceSandbox.browserIceServers(servers), servers);
+  assert.equal(page.includes('turn:voice.2811.top:3478?transport=udp'), false);
+});
 
 test('keeps only the advertised audio MID in a voice-only device reply', () => {
   const answer = makeSdp(9, 'a=mid:0', rtp).replace('v=0\r\n', 'v=0\r\na=group:BUNDLE 0 1\r\n');
@@ -107,7 +122,7 @@ test('retries once when gathering completes without any relay candidate', async 
   let attempts = 0;
   sandbox.pc = null;
   sandbox.iceServers = [{urls:'turn:turn.example.test:3478'}];
-  sandbox.browserCompatTurn = () => false;
+  sandbox.browserPublicTurn = () => false;
   sandbox.log = () => {};
   sandbox.createPeerConnection = async () => {
     const peer = attempts++ === 0 ? first : second;

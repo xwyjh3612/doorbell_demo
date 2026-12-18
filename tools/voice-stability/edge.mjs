@@ -291,7 +291,16 @@ async function openPage(c){
  });});
  if(!process.argv.includes('--live')) await page.route('**/index2.html?device=*',async route=>{
   const source=await fs.readFile('audio_server/src/main/resources/static/index2.html','utf8');
-  await route.fulfill({body:tracePort?source.replace('turn:voice.2811.top:3478?transport=udp',`turn:127.0.0.1:${tracePort}?transport=udp`):source,contentType:'text/html;charset=utf-8'});
+  const traced=source.replace(
+   '  function browserIceServers(servers) {\n    return servers;\n  }',
+   `  function browserIceServers(servers) {
+    return servers.map(server => ({
+      ...server,
+      urls: [server.urls].flat().map(url =>
+        /^turn:/i.test(url) ? 'turn:127.0.0.1:${tracePort}?transport=udp' : url),
+    }));
+  }`);
+  await route.fulfill({body:tracePort?traced:source,contentType:'text/html;charset=utf-8'});
  });
  await page.goto(url);await page.waitForFunction(()=>registered&&ws?.readyState===WebSocket.OPEN,{},{timeout:10000});
 }

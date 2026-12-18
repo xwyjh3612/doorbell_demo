@@ -1,9 +1,12 @@
 package com.youkong.audio_server.service;
 
+import com.youkong.audio_server.dto.SignalingMessage;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
+import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -44,5 +47,19 @@ public class MqttSignalingServiceTest {
         assertArrayEquals(
                 new String[] {"tcp://broker-a:1883", "tcp://broker-b:1883"},
                 options.getServerURIs());
+    }
+
+    @Test
+    public void configuredTurnIsPublishedToWebAppAndDevice() {
+        MqttSignalingService service = new MqttSignalingService();
+        setField(service, "iceServersConfig",
+                "turn:turn.vcall.75prc.cn:3478,youkongcall,test-credential");
+
+        List<SignalingMessage.IceServer> servers = service.parseIceServers();
+
+        assertEquals(1, servers.size());
+        assertEquals(Arrays.asList("turn:turn.vcall.75prc.cn:3478"), servers.get(0).getUrls());
+        assertEquals("youkongcall", servers.get(0).getUsername());
+        assertEquals("test-credential", servers.get(0).getCredential());
     }
 }

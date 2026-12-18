@@ -1044,13 +1044,10 @@
   }
 
   function browserIceServers(servers) {
-    const turn = browserCompatTurn(servers);
-    // The dedicated listener assembles fragmented DTLS ClientHello records for
-    // the older device runtime. Keep the original signaling-issued credentials.
-    return turn ? [{...turn, urls: 'turn:voice.2811.top:3478?transport=udp'}] : servers;
+    return servers;
   }
 
-  function browserCompatTurn(servers) {
+  function browserPublicTurn(servers) {
     if (location.hostname !== 'voice.2811.top' || !/(?:Chrome|Chromium|Edg|Firefox)\//.test(navigator.userAgent)) return;
     return servers?.find(server => [server.urls].flat().some(url =>
       /^turn:turn\.vcall\.75prc\.cn:3478(?:\?transport=udp)?$/i.test(url)));
@@ -1058,7 +1055,7 @@
 
   function browserRemoteSdp(sdp, deviceId) {
     sdp = voiceOnlyRemoteSdp(sdp);
-    if (!browserCompatTurn(iceServers) || !/^a=candidate:.*\btyp relay\b/m.test(sdp)) return sdp;
+    if (!browserPublicTurn(iceServers) || !/^a=candidate:.*\btyp relay\b/m.test(sdp)) return sdp;
     if (deviceId === demoDevice && /(?:Chrome|Chromium|Edg)\//.test(navigator.userAgent)) {
       const media = sdp.match(/^m=.+$/gm) || [];
       const maxPacketTime = sdp.match(/^a=maxptime:(\d+)/m);
@@ -1207,7 +1204,7 @@
 
   async function gatherWithFreshRelay(signal, makeDescription) {
     const attempt = async peer => ({peer, description: await gatherRelayDescription(
-      peer, await makeDescription(peer), signal, Boolean(browserCompatTurn(iceServers))
+      peer, await makeDescription(peer), signal, Boolean(browserPublicTurn(iceServers))
     )});
     const peer = await createPeerConnection(signal);
     try {
