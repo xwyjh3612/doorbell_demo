@@ -293,7 +293,10 @@ class Watch:
                     self.issue('ESP32 串口', re.sub(r'^\w \(\d+\) ', '', parts[1]), self.report_path)
             connected = bool(data.get('connected'))
             silence = now - self.serial_cursor
-            self.online = connected and silence < 30
+            # A planned maintenance pause deliberately stops active probes.
+            # The serial bridge connection itself is then the authoritative
+            # health signal; an idle console is not an offline device.
+            self.online = connected and (planned or silence < 30)
             detail = '设备没有新串口日志' if connected else '串口桥未连接设备'
             if self.console_probe_sent and not saw_line:
                 detail = '设备未在主动探活后产生新串口日志'

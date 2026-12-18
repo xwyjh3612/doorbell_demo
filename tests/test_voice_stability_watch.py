@@ -69,6 +69,13 @@ class SerialMaintenanceTest(unittest.TestCase):
         self.assertTrue(self.watch.online)
         self.assertEqual(self.watch.state['issues'], [])
 
+    def test_connected_idle_bridge_is_online_during_planned_maintenance(self):
+        self.watch.maintenance = True
+        self.poll(140, connected=True)
+        self.assertTrue(self.watch.online)
+        self.assertEqual(self.watch.state['issues'], [])
+        self.assertEqual(self.watch.state['verified'], 0)
+
     def test_bridge_still_offline_after_maintenance_alerts_once(self):
         self.watch.maintenance = True
         self.poll(108)
