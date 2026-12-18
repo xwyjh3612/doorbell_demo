@@ -1,13 +1,13 @@
 {
-  "size": 3115968,
-  "transport": "wifi",
   "radar": false,
-  "variant": "voice",
   "app_offset": "0x10000",
-  "built_at": "2026-12-18T18:01:40.9381825+08:00",
-  "note": "App image only. Verify device partitions and preserve NVS/OTA selection before flashing.",
+  "sha256": "da5879beae43e2a9ce87da9b56107002bf49e82498450f3accf09ba542973610",
+  "built_at": "2026-12-18T18:13:38.7757958+08:00",
   "radar60": false,
-  "power_monitor": false,
+  "transport": "wifi",
   "status_indicator": false,
-  "sha256": "6353c9c800fe2ea82380db8b04be0aadadb010b0abbe6fdc104b87972a30fa86"
+  "power_monitor": false,
+  "note": "App image only. Verify device partitions and preserve NVS/OTA selection before flashing.",
+  "size": 3115968,
+  "variant": "voice"
 }
