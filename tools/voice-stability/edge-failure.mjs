@@ -1,5 +1,5 @@
 export const firmwareFailure =
-  /Brownout detector|rst:0x|Ringbuffer.*full|Error create task.*afe_open|VOICE_AFE: start result=-|Guru Meditation|Interrupt wdt timeout|DTLS: Server handshake return -0x7080|reason=webrtc_connect_failed|网络状态: 已断开|WIFI.*disconnect/i;
+  /Brownout detector|rst:0x|Ringbuffer.*full|Error create task.*afe_open|VOICE_AFE: start result=-|Guru Meditation|Interrupt wdt timeout|reason=webrtc_connect_failed|网络状态: 已断开|WIFI.*disconnect/i;
 
 const peerClosed = /PeerConnectionState: [18](?!\d)/;
 const relayUnavailable = /^(?:呼叫|接听)失败：没有取得可用的中继地址$/;

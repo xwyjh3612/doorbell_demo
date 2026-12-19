@@ -32,6 +32,17 @@ test('ordinary media lines do not produce a terminal classification', () => {
   ]), {firmware: null, peerClosed: null});
 });
 
+test('a recovered fragmented DTLS handshake is not a long-call failure', () => {
+  const result = classifyLongCallTermination([
+    'E (123) DTLS: Server handshake return -0x7080',
+    'I (124) WIFI_ICE: Joined fragmented DTLS ClientHello: 267 -> 1442 bytes',
+    'I (125) DTLS: SRTP connected OK',
+    'I (126) webrtc: PeerConnectionState: 7',
+  ]);
+  assert.equal(result.firmware, null);
+  assert.equal(result.peerClosed, null);
+});
+
 test('a relay failure caused by a 701 host lookup error can be retried', () => {
   assert.equal(isTransientRelayLookupFailure({
     pass: false,

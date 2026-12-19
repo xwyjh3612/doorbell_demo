@@ -202,9 +202,9 @@ async function openPage(c){
   server.onMessage(frame=>{
    let message;
    try{message=JSON.parse(frame);}catch{}
-   if(mqttFallback && message?.type==='reject' && message.data==='offline'){
-    report.mqttTransport.suppressedServiceOfflineRejects=
-     (report.mqttTransport.suppressedServiceOfflineRejects??0)+1;
+   if(mqttFallback && message?.type==='reject' && ['offline','busy'].includes(message.data)){
+    const key=message.data==='offline'?'suppressedServiceOfflineRejects':'suppressedServiceBusyRejects';
+    report.mqttTransport[key]=(report.mqttTransport[key]??0)+1;
     return;
    }
    if(mqttFallback && message?.type==='ice_response' && Array.isArray(message.iceServers)){
@@ -241,8 +241,33 @@ async function openPage(c){
     }
     if(mqttFallback && message?.target===device && type==='offer'){
      c.lastOfferAt=Date.now();
-     const active=[...directCalls.values()].find(d=>d.connected&&d.client!==c);
-     if(active){
+     const duplicate=message.callId?directCalls.get(message.callId):null;
+     if(duplicate?.client===c)return;
+     for(const stale of [...directCalls.values()])if(stale.client===c)finishDirectCall(stale);
+     const now=Date.now(), offerWindow=1500;
+     const pending=[...directCalls.values()].filter(d=>!d.finished);
+     const recent=pending.filter(d=>now-d.at<=offerWindow);
+     const winner=recent[0]??{client:c,endpoint:message.from,callId:message.callId,at:now};
+     const direct={client:c,endpoint:message.from,callId:message.callId,at:now};
+     c.mqttEndpoint=message.from;
+     c.mqttDirectCall=direct;
+     latestDirectCall=direct;
+     if(direct.callId)directCalls.set(direct.callId,direct);
+     if(recent.length){
+      for(const loser of [winner,...recent.slice(1),direct].filter(d=>d!==winner)){
+        const response={
+         type:'reject',from:device,target:loser.endpoint,data:'busy',
+         callId:loser.callId,timestamp:Math.floor(Date.now()/1000)
+        };
+        loser.client.deliverSignaling(JSON.stringify(response));
+        loser.client.recordIncoming(response);
+        report.mqttTransport.localBusyRejects=
+         (report.mqttTransport.localBusyRejects??0)+1;
+        finishDirectCall(loser);
+      }
+      return;
+     }
+     if(pending.length){
       const response={
        type:'reject',from:device,target:message.from,data:'busy',
        callId:message.callId,timestamp:Math.floor(Date.now()/1000)
@@ -251,6 +276,7 @@ async function openPage(c){
       c.recordIncoming(response);
       report.mqttTransport.localBusyRejects=
        (report.mqttTransport.localBusyRejects??0)+1;
+      finishDirectCall(direct);
       return;
      }
     }
@@ -271,14 +297,6 @@ async function openPage(c){
        ['offer','answer','candidate','reject','bye','version_query'].includes(type) &&
        (type!=='reject'||Boolean(message.callId&&directCalls.has(message.callId)))){
      queueMqttFallback(c,frame);
-    }
-    if(mqttFallback && type==='offer' && message?.target===device){
-     for(const stale of [...directCalls.values()])if(stale.client===c)finishDirectCall(stale);
-     const direct={client:c,endpoint:message.from,callId:message.callId,at:Date.now()};
-     c.mqttEndpoint=message.from;
-     c.mqttDirectCall=direct;
-     latestDirectCall=direct;
-     if(direct.callId)directCalls.set(direct.callId,direct);
     }
   });
  });
