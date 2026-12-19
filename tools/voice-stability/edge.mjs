@@ -290,7 +290,12 @@ async function openPage(c){
     }
    }
    if(c.captureOffer && type==='offer'){
-    c.captureOffer=false;c.releaseOffer=()=>server.send(frame);return;
+    // Fresh-relay gathering can replace the first offer with a second one.
+    // Keep every offer local until the crossed-call trigger is in place, then
+    // release only the latest SDP so the service observes one simultaneous dial.
+    c.heldOfferFrames=(c.heldOfferFrames??0)+1;
+    c.releaseOffer=()=>{c.captureOffer=false;c.releaseOffer=null;server.send(frame);};
+    return;
    }
    server.send(frame);
     if(mqttFallback && message?.target===device &&
@@ -724,9 +729,17 @@ try {
  };
  const crossed=async(a,t)=>{
   f.captureOffer=true;
+  f.heldOfferFrames=0;
   await dial(f,true);
   await command('cmd ring');
   await until(async()=> (await since(a)).some(l=>/reason=local_ring/.test(l)),'设备未先开始呼出');
+  if(mqttFallback){
+   // call_alert is emitted after the service has registered the device's
+   // outgoing line. Releasing the browser offer earlier can make the service
+   // answer it normally before the device event reaches its routing lane.
+   await until(()=>clients.some(c=>c.history.some(m=>
+    m.dir==='in'&&m.type==='call_alert'&&m.t>=t)),'设备呼出尚未进入信令路由',5000);
+  }
   const forward=f.releaseOffer;f.releaseOffer=null;forward();
   const cancelDeadline=Date.now()+9000;
   await until(()=>reject(f,t,'crossed'),'交叉呼叫没有收到明确的重拨提示',9000);
@@ -736,7 +749,7 @@ try {
   assert(!f.history.some(m=>m.dir==='in'&&m.type==='answer'&&m.t>=t),'取消期间仍将旧信令发为应答');
   await sleep(2800);const next=await mark();
   const result=await single(f,next);
-  return {winner:f.name,resolvedWithoutMedia:true,redialPassed:true,...result};
+  return {winner:f.name,resolvedWithoutMedia:true,redialPassed:true,heldOfferFrames:f.heldOfferFrames,...result};
  };
  const steadyCases=[['Edge 单端保持通话',a=>steadyCall(e,a)],['Firefox 单端保持通话',a=>steadyCall(g,a)]];
  const shortCases=[
