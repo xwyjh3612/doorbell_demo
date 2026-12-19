@@ -42,6 +42,7 @@ assert(Number.isInteger(longDuration)&&longDuration>=30000);
 const deadline=Date.parse(process.env.VOICE_TEST_END); assert(Number.isFinite(deadline) && deadline>Date.now()); report.scheduledEnd=new Date(deadline).toISOString();
 const steadyFirst=process.env.VOICE_TEST_STEADY_FIRST==='1';
 const edgeOnly=process.env.VOICE_TEST_EDGE_ONLY==='1';
+const onlyCrossed=process.env.VOICE_TEST_ONLY_CROSSED==='1';
 const stopOnPanic=process.env.VOICE_TEST_STOP_ON_PANIC==='1';
 const transientRelayRetryDelays=[15000,45000];
 class TransientRelayRetry extends Error {
@@ -817,6 +818,9 @@ try {
  };
  const short=[...shortCases,['设备拒接',deviceReject],['网页拨出后取消',cancelIncoming]];
  const regular=[...short, ['设备呼出、Edge 接听',async a=>{await command('cmd ring');await until(async()=>(await state(e)).answer,'网页未收到设备来电');await click(e,'btnAnswer');return hold(e,a,await linked(e,a));}]];
+ const selectedRegular=onlyCrossed?shortCases.filter(([name])=>name==='真正交叉呼叫后重拨'):regular;
+ assert(!onlyCrossed||selectedRegular.length===1,'Crossed-call-only mode did not select exactly one scenario');
+ report.onlyCrossed=onlyCrossed;
  let i=0, cycle=0;
  async function idleFor(ms) {
   let anchor=await mark().catch(()=>''), absent=false;
@@ -856,7 +860,7 @@ try {
   }
  }
  };
- const targetShort=Number(process.env.VOICE_TEST_ROUNDS||100);
+ const targetShort=Number(process.env.VOICE_TEST_ROUNDS||(onlyCrossed?10:100));
  const testLong=async(deviceCalls)=>{
   if(!active()||!await requireOnline()||deadline-Date.now()<longDuration+45000)return false;
   steadyMs=longDuration;
@@ -866,20 +870,23 @@ try {
  let shortDone=0,longDone=0;
  while(shortDone<targetShort && active()){
   if(!await requireOnline())break;
-  const [name,fn]=regular[shortDone%regular.length];
+  const [name,fn]=selectedRegular[shortDone%selectedRegular.length];
   if(!await attempt(name,fn))break;
   shortDone++;
-  if(oneLong){
-   if(shortDone===Math.min(8,targetShort) && await testLong(oneLong==='device'))longDone++;
-  }else{
-   if(shortDone===8 && await testLong(false))longDone++;
-   if(shortDone===Math.ceil(targetShort/2) && await testLong(true))longDone++;
+  if(!onlyCrossed){
+   if(oneLong){
+    if(shortDone===Math.min(8,targetShort) && await testLong(oneLong==='device'))longDone++;
+   }else{
+    if(shortDone===8 && await testLong(false))longDone++;
+    if(shortDone===Math.ceil(targetShort/2) && await testLong(true))longDone++;
+  }
   }
  }
  report.shortAttempted=shortDone;
  report.longAttempted=longDone;
  clearInterval(hourly);
- report.phase=stopping()?'stopped':shortDone===targetShort&&longDone===(oneLong?1:2)?'complete':'incomplete';
+ const expectedLong=onlyCrossed?0:(oneLong?1:2);
+ report.phase=stopping()?'stopped':shortDone===targetShort&&longDone===expectedLong?'complete':'incomplete';
 
 } catch(error) {
  report.phase='interrupted';report.interruption=error.message;process.exitCode=1;
