@@ -21,6 +21,7 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 from voice_rotation import batch_plan
 from codex_queue import default_cli, deliver
+LOCAL_WEB = ROOT / 'audio_server/src/main/resources/static/index2.html'
 WEB = 'https://voice.2811.top/index2.html'
 STATUS_PAGE = 'http://127.0.0.1:18891/#stability'
 MODE_LABELS = {'soak': '连续拨测', 'idle': '计划空闲观察', 'recheck': '间隔后复测',
@@ -341,10 +342,14 @@ class Watch:
         if not re.fullmatch(r'[0-9a-fA-F]{64}', firmware):
             raise ValueError('firmware.sha256 must contain the flashed image SHA-256')
         try:
-            with open_direct(WEB, timeout=8) as response:
-                web = hashlib.sha256(response.read()).hexdigest()
+            if self.args.web_source == 'local':
+                web = hashlib.sha256(LOCAL_WEB.read_bytes()).hexdigest()
+            else:
+                with open_direct(WEB, timeout=8) as response:
+                    web = hashlib.sha256(response.read()).hexdigest()
         except (OSError, HTTPException) as error:
-            raise OSError(f'无法读取线上网页：{concise(error)}') from error
+            label = '本地网页' if self.args.web_source == 'local' else '线上网页'
+            raise OSError(f'无法读取{label}：{concise(error)}') from error
         changed = bool(self.web_version) and (web != self.web_version or firmware != self.firmware)
         self.web_version, self.firmware = web, firmware
         self.revision = f'{firmware}:{web}'
@@ -367,7 +372,9 @@ class Watch:
         self.report_path = folder / 'report.json'
         self.state['report'] = str(self.report_path)
         self.stop_file = folder / 'stop'
-        argv = [self.args.node, str(HERE / 'edge.mjs'), '--live']
+        argv = [self.args.node, str(HERE / 'edge.mjs')]
+        if self.args.web_source == 'online':
+            argv.append('--live')
         env = dict(os.environ, VOICE_TEST_EDGE_ONLY='1', VOICE_TEST_ROUNDS=str(plan['short_cases'] or 16), VOICE_TEST_MINUTES='60',
                    VOICE_TEST_END=stamp(now + self.args.long_minutes * 60 + 900),
                    VOICE_TEST_STOP_FILE=str(self.stop_file), VOICE_TEST_REPORT=str(self.report_path),
@@ -566,6 +573,8 @@ def main():
     parser.add_argument('--android-avd', default='VoiceStability_API35')
     parser.add_argument('--adb', default='F:/android/sdk/platform-tools/adb.exe')
     parser.add_argument('--device', default='189833342344184')
+    parser.add_argument('--web-source', choices=('local', 'online'), default='local',
+                        help='Page served by the Edge runner (default: repository page)')
     args = parser.parse_args()
     if min(args.hours, args.pause_hours, args.review_minutes) <= 0 or args.long_minutes < .5:
         parser.error('time intervals must be positive, and long calls at least 30 seconds')

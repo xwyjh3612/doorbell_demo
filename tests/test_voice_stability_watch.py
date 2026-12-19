@@ -157,7 +157,8 @@ class EnvironmentProbeTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.watch = watch_module.Watch(SimpleNamespace(
             state_dir=Path(directory.name), adopt=None, firmware='a' * 64, review_minutes=60,
-            hours=48, pause_hours=3, android_serial=None, thread=None, long_minutes=30))
+            hours=48, pause_hours=3, android_serial=None, thread=None, long_minutes=30,
+            web_source='online'))
         self.addCleanup(self.watch.lock.close)
 
     def test_dead_proxy_does_not_block_serial_or_web_probe(self):
@@ -193,6 +194,25 @@ class EnvironmentProbeTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join(5)
+
+    def test_local_page_is_hashed_without_using_the_public_page(self):
+        page = b'local page under test'
+        with tempfile.TemporaryDirectory() as directory:
+            local_page = Path(directory) / 'index2.html'
+            local_page.write_bytes(page)
+            self.watch.args.web_source = 'local'
+            with patch.object(watch_module, 'LOCAL_WEB', local_page), patch.object(
+                    watch_module, 'open_direct', side_effect=AssertionError('public page must not be fetched')):
+                self.watch.update_versions()
+        self.assertEqual(self.watch.web_version, sha256(page).hexdigest())
+
+    def test_default_runner_uses_the_repository_page(self):
+        self.watch.args.node = 'node'
+        self.watch.args.web_source = 'local'
+        with patch.object(self.watch, 'update_versions', return_value=False), patch.object(
+                subprocess, 'Popen', return_value=SimpleNamespace(pid=1234)) as popen:
+            self.watch.launch(100)
+        self.assertNotIn('--live', popen.call_args.args[0])
 
     def test_unreadable_version_does_not_count_as_a_change_or_a_pass(self):
         self.watch.seen = 0
@@ -291,7 +311,8 @@ class PlannedRestartTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             args = SimpleNamespace(state_dir=Path(directory), adopt=None, firmware='a' * 64,
                                    review_minutes=25, hours=10, android_serial=None,
-                                   thread=None, long_minutes=30, resume_observation=True)
+                                   thread=None, long_minutes=30, resume_observation=True,
+                                   web_source='online')
             state = dict(mode='idle', verified=36318, last_good=800, resume_at=11600,
                          last_batch={'good': True}, checks=[], issues=[], queue={}, batch=74,
                          counts=[953, 39], started=watch_module.stamp(1), updated=watch_module.stamp(1000))
@@ -313,7 +334,7 @@ class PlannedRestartTest(unittest.TestCase):
             with self.subTest(web=current_web), tempfile.TemporaryDirectory() as directory:
                 args = SimpleNamespace(state_dir=Path(directory), adopt=None, firmware='a' * 64,
                                        review_minutes=60, hours=10, android_serial=None,
-                                       thread=None, long_minutes=30)
+                                       thread=None, long_minutes=30, web_source='online')
                 original = watch_module.Watch(args)
                 try:
                     original.online = True
