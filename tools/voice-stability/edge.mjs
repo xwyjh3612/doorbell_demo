@@ -295,7 +295,16 @@ async function openPage(c){
     // Keep every offer local until the crossed-call trigger is in place, then
     // release only the latest SDP so the service observes one simultaneous dial.
     c.heldOfferFrames=(c.heldOfferFrames??0)+1;
-    c.releaseOffer=()=>{c.captureOffer=false;c.releaseOffer=null;server.send(frame);};
+    c.releaseOffer=async()=>{
+     c.captureOffer=false;c.releaseOffer=null;
+     if(mqttFallback){
+      // Publish to the device before the service can answer the browser offer.
+      // Otherwise the service's crossed reject can overtake the browser SDP.
+      queueMqttFallback(c,frame);
+      await c.mqttFallbackTail;
+     }
+     server.send(frame);
+    };
     return;
    }
    server.send(frame);
@@ -417,7 +426,8 @@ async function hold(c,a,connectedAt,whileActive=async()=>{}){
  assert((await since(a)).some(line=>audio.test(line)),'未观察到双向 RTP 统计');
  const closed=await until(async()=>findMediaClose(await since(beforeHangup)),'ESP32未记录媒体关闭',7000);
  if(sideError)throw sideError;
- return {holdMs:hangupAt-connectedAt,bidirectional:true,hangup:true,hangupMs:Date.now()-hangupAt,closed:closed.slice(0,26)};
+ const rtp=(await since(a)).findLast(line=>audio.test(line));
+ return {holdMs:hangupAt-connectedAt,bidirectional:true,rtpEvidence:rtp||null,hangup:true,hangupMs:Date.now()-hangupAt,closed:closed.slice(0,26)};
 }
 async function steadyCall(c,a){
  if(process.env.VOICE_TEST_DEVICE_CALLS==='1'){
@@ -601,6 +611,7 @@ async function run(name,fn,retryTransientRelay=()=>false){
  if(report.current.mediaSetup)result.mediaSetup=report.current.mediaSetup;
  if(report.current.turnEvents)result.turnEvents=report.current.turnEvents;
  if(report.current.recovery)result.recovery=report.current.recovery;
+ if(report.current.heldOfferFrames!==undefined)result.heldOfferFrames=report.current.heldOfferFrames;
  if(report.current.mediaStartedAtMs) Object.assign(result,{
   mediaStartedAtMs:report.current.mediaStartedAtMs,deviceMediaSamples:report.current.deviceMediaSamples,
  });
@@ -734,14 +745,11 @@ try {
   await dial(f,true);
   await command('cmd ring');
   await until(async()=> (await since(a)).some(l=>/reason=local_ring/.test(l)),'设备未先开始呼出');
-  if(mqttFallback){
-   // call_alert is emitted after the service has registered the device's
-   // outgoing line. Releasing the browser offer earlier can make the service
-   // answer it normally before the device event reaches its routing lane.
-   await until(()=>clients.some(c=>c.history.some(m=>
-    m.dir==='in'&&m.type==='call_alert'&&m.t>=t)),'设备呼出尚未进入信令路由',5000);
-  }
-  const forward=f.releaseOffer;f.releaseOffer=null;forward();
+  await until(()=>clients.some(c=>c.history.some(m=>
+   m.dir==='in'&&m.type==='call_alert'&&m.t>=t)),'设备呼出尚未进入信令路由',5000);
+  assert(f.releaseOffer,'网页 offer 未被测试捕获');
+  report.current.heldOfferFrames=f.heldOfferFrames;
+  await f.releaseOffer();
   const cancelDeadline=Date.now()+9000;
   await until(()=>reject(f,t,'crossed'),'交叉呼叫没有收到明确的重拨提示',9000);
   await until(async()=> (await state(f)).status==='双方同时呼叫，请重拨','页面没有显示交叉呼叫提示',2500);
