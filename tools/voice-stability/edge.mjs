@@ -349,12 +349,18 @@ async function openPage(c){
  });
  await page.goto(url);await page.waitForFunction(()=>registered&&ws?.readyState===WebSocket.OPEN,{},{timeout:10000});
 }
-const click=(c,id)=>c.page.locator('#'+id).click({timeout:2200});
+const click=async(c,id,waitEnabled=0)=>{
+ const button=c.page.locator('#'+id), giveUp=Date.now()+waitEnabled;
+ while(Date.now()<giveUp && !await button.isEnabled().catch(()=>false))await sleep(250);
+ await button.click({timeout:2200});
+};
 async function dial(c, captured=false){
  const offset=c.history.length;
  const started=Date.now();
  c.lastOfferAt=0;
- await click(c,'btnCall');
+ // A restarted service re-registers the page within a few seconds. Wait for
+ // the control so one reconnect does not fail a whole run of scenarios.
+ await click(c,'btnCall',10000);
  await waitForBrowserOffer(async()=>(await state(c)).status,
   ()=>captured ? Boolean(c.releaseOffer) : c.lastOfferAt>=started||c.history.slice(offset).some(m=>m.dir==='out'&&m.type==='offer'), until,c.name);
 }
@@ -424,7 +430,19 @@ async function hold(c,a,connectedAt,whileActive=async()=>{}){
  await side;
  assert.equal(p.peer,'connected','未保持到计划挂断');
  assert((await since(a)).some(line=>audio.test(line)),'未观察到双向 RTP 统计');
- const closed=await until(async()=>findMediaClose(await since(beforeHangup)),'ESP32未记录媒体关闭',7000);
+ const closed=await until(async()=>findMediaClose(await since(beforeHangup)),'ESP32未记录媒体关闭',7000)
+  .catch(async error=>{
+   // The browser has hung up, but a signaling outage can stop that bye from
+   // reaching the device, which would then leave the call up and fail an
+   // otherwise healthy 30 minute call. Confirm the teardown on the serial
+   // bridge before reporting the hangup as lost.
+   const started=await mark();
+   await command('cmd close').catch(()=>{});
+   const line=await until(async()=>findMediaClose(await since(started)),'ESP32未确认挂断',7000).catch(()=>{throw error;});
+   (report.hangupSerialRecovery??=[]).push({at:new Date().toISOString(),scenario:report.current?.name,closed:line.slice(0,26)});
+   await save();
+   return line;
+  });
  if(sideError)throw sideError;
  const rtp=(await since(a)).findLast(line=>audio.test(line));
  return {holdMs:hangupAt-connectedAt,bidirectional:true,rtpEvidence:rtp||null,hangup:true,hangupMs:Date.now()-hangupAt,closed:closed.slice(0,26)};

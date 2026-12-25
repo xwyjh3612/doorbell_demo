@@ -153,6 +153,8 @@
 <script>
   // ==================== 全局变量 ====================
   let ws = null;
+  let wsReconnectTimer = null;
+  let wsClosing = false;
   let pc = null;
   let localStream = null;
   let remoteAudio = null;
@@ -232,6 +234,9 @@
   // ==================== WebSocket 连接 ====================
   function connectWebSocket() {
     if (ws) return;
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+    wsClosing = false;
     try {
       const endpoint = new URL('signaling', window.location.href);
       endpoint.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -243,10 +248,13 @@
     } catch (error) {
       log('error', '无法连接服务：' + error.message);
       updateConnectionStatus('disconnected');
+      scheduleReconnect();
       return;
     }
 
     ws.onopen = () => {
+      clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = null;
       log('success', 'WebSocket 连接成功');
 
       // 注册设备
@@ -283,6 +291,7 @@
       log('warn', 'WebSocket 连接已关闭');
       enableCallControls(false);
       closeCall();
+      scheduleReconnect();
     };
 
     ws.onerror = (error) => {
@@ -290,7 +299,20 @@
     };
   }
 
+  // A restarted service drops every socket. Reconnect on its own so the call
+  // controls come back without someone reloading the page.
+  function scheduleReconnect() {
+    if (wsClosing || wsReconnectTimer) return;
+    wsReconnectTimer = setTimeout(() => {
+      wsReconnectTimer = null;
+      connectWebSocket();
+    }, 3000);
+  }
+
   function disconnectWebSocket() {
+    wsClosing = true;
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
     ws?.close();
   }
 
