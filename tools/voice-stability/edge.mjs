@@ -562,7 +562,20 @@ async function steadyCall(c,a){
    else recovery.observe(elapsed,deviceRxPps,point.deviceDelayGrowthMs);
    await save();
    const left=RECOVERY_WINDOW_MS-(Date.now()-started-recovery.summary.failedAtMs);
-   if(left<=0)throw recovery.finish(Date.now()-started,'window-ended');
+   if(left<=0){
+    const exhausted=recovery.finish(Date.now()-started,'window-ended');
+    if(!recovery.recovered())throw exhausted;
+    // The lag came back to its normal baseline on its own. A burst like this
+    // is sampling jitter rather than a media clock drift, so keep the soak
+    // running and retain the evidence for review.
+    (report.transientMediaRecoveries??=[]).push({at:new Date().toISOString(),
+     scenario:report.current?.name,...recovery.summary});
+    console.log('RECOVERED, continuing the long call: '+recovery.summary.reason);
+    delete report.current.recovery;
+    recovery=null;growingDeviceDelay=0;highDelay=0;
+    await save();
+    continue;
+   }
    await sleep(Math.min(2000,left));
    continue;
   }

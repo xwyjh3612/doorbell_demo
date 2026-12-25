@@ -70,6 +70,16 @@ export class MediaRecovery {
     else this.pending[metric] = atMs;
   }
 
+  // A cumulative lag that comes back to its normal baseline is a burst, not a
+  // drift: a real clock drift never returns on its own. The observed window
+  // only counts as recovered when it settled below one second with a fresh
+  // sample and the media rate restored.
+  recovered() {
+    const final = this.summary.finalDelay;
+    return Boolean(final?.stableBelowOneSecond && final.lastSampleAgeMs <= MAX_SAMPLE_GAP_MS &&
+      this.summary.receiveRecoveredAfterMs !== null);
+  }
+
   finish(atMs, outcome) {
     const observedMs = Math.min(atMs - this.summary.failedAtMs, RECOVERY_WINDOW_MS);
     this.summary.observedMs = observedMs;

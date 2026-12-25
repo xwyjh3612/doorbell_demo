@@ -48,6 +48,25 @@ test('five-minute summary distinguishes early recovery, a relapse, and the event
   assert.deepEqual(recovery.summary.finalDelay,{lastMs:150,lastSampleAgeMs:2000,peakMs:2100,
     finalWindowMs:30000,samples:15,sampledSpanMs:28000,medianMs:150,p90Ms:150,maxMs:360,
     consecutiveBelowOneSecondMs:38000,stableBelowOneSecond:true});
+  assert.equal(recovery.recovered(),true);
+});
+
+test('a lag that never came back stays a failure', () => {
+  // Batch 00365 spiked to 1380 ms and fell back to 179 ms two seconds later, so
+  // the soak may continue. A lag that keeps growing must still fail.
+  const recovery=new MediaRecovery('device drift',0,'device');
+  for(let offset=0;offset<=298000;offset+=2000)recovery.observe(offset,25,1200+offset/1000);
+  recovery.finish(RECOVERY_WINDOW_MS,'window-ended');
+  assert.equal(recovery.summary.finalDelay.stableBelowOneSecond,false);
+  assert.equal(recovery.recovered(),false);
+});
+
+test('a stale final sample does not count as recovery', () => {
+  const recovery=new MediaRecovery('device drift',0,'device');
+  for(let offset=262000;offset<=270000;offset+=2000)recovery.observe(offset,25,140);
+  recovery.finish(RECOVERY_WINDOW_MS,'window-ended');
+  assert.equal(recovery.summary.finalDelay.lastSampleAgeMs,30000);
+  assert.equal(recovery.recovered(),false);
 });
 
 test('a gap in late samples breaks evidence of sustained recovery', () => {
