@@ -65,6 +65,13 @@ static void acknowledge(udp_socket_t &sock, uint8_t transaction)
     poll(sock, tick);
 }
 
+static void reject(udp_socket_t &sock, uint8_t transaction, uint8_t klass, uint8_t number)
+{
+    incoming.push_back({1,0x19,0,8,0x21,0x12,0xa4,0x42,transaction,0,0,0,0,0,0,0,0,0,0,0,
+        0,9,0,4,0,0,klass,number});
+    poll(sock, tick);
+}
+
 static bool media_uses_indication(udp_socket_t &sock, esp_peer_addr_t &destination)
 {
     const uint8_t audio[] = {0x40,2,0,3,0x80,2,3};
@@ -150,6 +157,34 @@ static void test_slow_peer_reply_retries_the_ice_probe()
     __wrap_udp_socket_close(&sock);
 }
 
+static void test_rejected_renewal_stops_the_replay()
+{
+    udp_socket_t sock{};
+    tick = 0;
+    bind(sock, 9);
+    acknowledge(sock, 9);
+
+    // The cached renewal fires at 540.5 s.
+    tick = 540500;
+    poll(sock, tick);
+    const auto after_refresh = packets.size();
+    assert(after_refresh >= 2);
+
+    // A stale-nonce rejection means the cached request is no longer valid.
+    // Replaying it on every poll produced the 438 storm that dropped media
+    // after a 9 minute call.
+    reject(sock, 9, 4, 38);
+    tick += 100;
+    poll(sock, tick);
+    tick += 100;
+    poll(sock, tick);
+    assert(packets.size() == after_refresh);
+
+    // Audio must fall back to Send Indications instead of a dead channel.
+    assert(media_uses_indication(sock, relay));
+    __wrap_udp_socket_close(&sock);
+}
+
 int main()
 {
     relay.family = AF_INET;
@@ -192,5 +227,6 @@ int main()
 
     test_unseen_renewal_is_retried();
     test_slow_peer_reply_retries_the_ice_probe();
+    test_rejected_renewal_stops_the_replay();
     puts("PASS: Wi-Fi retries slow peer ICE probes and preserves RTP across an unseen TURN renewal");
 }

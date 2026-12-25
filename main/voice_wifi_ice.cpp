@@ -352,7 +352,15 @@ extern "C" int __wrap_udp_socket_recvfrom_nowait(udp_socket_t *sock, esp_peer_ad
                 const bool renewal = renewing_confirmed_channel();
                 ESP_LOGW(tag, "TURN ChannelBind %s rejected: %u", renewal ? "renewal" : "setup",
                         TurnChannelRoute::error_code(delivery));
-                if (renewal) use_send_indications("ChannelBind renewal rejected");
+                if (renewal) {
+                    // The relay rejected the cached request, so replaying it
+                    // can only repeat the same rejection. The receive loop
+                    // would then resend it on every poll, which is the storm
+                    // that dropped media after a 438 stale nonce. Stop the
+                    // replay and keep audio on Send Indications instead.
+                    channel.request_size = 0;
+                    use_send_indications("ChannelBind renewal rejected");
+                }
             }
         }
     }

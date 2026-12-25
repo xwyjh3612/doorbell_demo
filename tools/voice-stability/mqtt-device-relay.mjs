@@ -22,13 +22,17 @@ function packet(header, body) {
 }
 
 export class MqttDeviceRelay {
-  constructor(host, device, {timeoutMs = 5000} = {}) {
+  constructor(host, device, {timeoutMs = 5000, port = 1883, connectAttempts = 3, retryDelayMs = 1000} = {}) {
     this.host = host;
     this.device = device;
+    this.port = port;
     this.timeoutMs = timeoutMs;
+    this.connectAttempts = connectAttempts;
+    this.retryDelayMs = retryDelayMs;
     this.socket = null;
     this.buffer = Buffer.alloc(0);
     this.ready = null;
+    this.connecting = null;
     this.resolveReady = null;
     this.rejectReady = null;
     this.pendingAcks = new Map();
@@ -48,44 +52,73 @@ export class MqttDeviceRelay {
   }
 
   async connect() {
-    if (this.ready) return this.ready;
-    this.ready = new Promise((resolve, reject) => {
+    if (this.ready) return;
+    if (!this.connecting) this.connecting = this.openWithRetry();
+    try {
+      await this.connecting;
+      this.ready = true;
+    } finally {
+      this.connecting = null;
+    }
+  }
+
+  async openWithRetry() {
+    // A brief broker stall at batch start used to abort the whole run, losing
+    // an hour of soak time per attempt. Retry the handshake instead.
+    let last;
+    for (let attempt = 1; attempt <= this.connectAttempts; ++attempt) {
+      try {
+        await this.open();
+        this.startPing();
+        return;
+      } catch (error) {
+        last = error;
+        if (attempt >= this.connectAttempts) break;
+        await new Promise(resolve => setTimeout(resolve, attempt * this.retryDelayMs));
+      }
+    }
+    throw last;
+  }
+
+  open() {
+    return new Promise((resolve, reject) => {
       this.resolveReady = resolve;
       this.rejectReady = reject;
-    });
-    const socket = net.createConnection({host:this.host, port:1883});
-    this.socket = socket;
-    socket.setNoDelay(true);
-    this.connectTimer = setTimeout(
-      () => this.disconnect(Error('MQTT fallback connection timeout')),
-      this.timeoutMs
-    );
-    socket.once('connect', () => {
-      const clientId = `voice-http-fallback-${this.device}-${process.pid}-${Date.now()}`;
-      this.write(
-        0x10,
-        Buffer.concat([
-          field('MQTT'),
-          Buffer.from([4, 2, 0, 60]),
-          field(clientId)
-        ])
+      const socket = net.createConnection({host:this.host, port:this.port});
+      this.socket = socket;
+      socket.setNoDelay(true);
+      this.connectTimer = setTimeout(
+        () => this.disconnect(Error('MQTT fallback connection timeout')),
+        this.timeoutMs
       );
+      socket.once('connect', () => {
+        const clientId = `voice-http-fallback-${this.device}-${process.pid}-${Date.now()}`;
+        this.write(
+          0x10,
+          Buffer.concat([
+            field('MQTT'),
+            Buffer.from([4, 2, 0, 60]),
+            field(clientId)
+          ])
+        );
+      });
+      socket.on('data', chunk => this.read(chunk));
+      socket.on('error', error => {
+        if (this.socket === socket) this.disconnect(error);
+      });
+      socket.on('close', () => {
+        if (this.socket === socket) this.disconnect(Error('MQTT fallback connection closed'));
+      });
     });
-    socket.on('data', chunk => this.read(chunk));
-    socket.on('error', error => {
-      if (this.socket === socket) this.disconnect(error);
-    });
-    socket.on('close', () => {
-      if (this.socket === socket) this.disconnect(Error('MQTT fallback connection closed'));
-    });
-    await this.ready;
+  }
+
+  startPing() {
     clearTimeout(this.connectTimer);
     this.connectTimer = null;
     this.ping = setInterval(() => {
       if (this.socket?.writable) this.write(0xc0, Buffer.alloc(0));
     }, 20000);
     this.ping.unref();
-    return this.ready;
   }
 
   write(kind, body) {
