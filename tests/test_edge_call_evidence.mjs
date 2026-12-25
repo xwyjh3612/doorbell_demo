@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial} from '../tools/voice-stability/edge-call-evidence.mjs';
+import {deviceIdleOutcome,findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial} from '../tools/voice-stability/edge-call-evidence.mjs';
 
 test('a delayed offer and bye from the previous call cannot satisfy a new dial', () => {
   const sdp = id => `v=0\r\no=- ${id} 2 IN IP4 127.0.0.1\r\n`;
@@ -51,6 +51,20 @@ test('the server reject can precede the crossed-call stop on the ESP32', () => {
   const stopped = '11:36:22.732 dI (650685) Canceling crossed incoming and outgoing calls';
   assert.equal(findCrossedStop([connecting]), undefined);
   assert.equal(findCrossedStop([connecting, stopped]), stopped);
+});
+
+test('a stale call is closed before the next scenario dials', () => {
+  const idle = 'I DOOR_BELL: 当前已经空闲，忽略挂断请求';
+  assert.deepEqual(deviceIdleOutcome([idle]), {idle}, 'an idle device confirms readiness');
+  const close = ['I DOOR_BELL: User closing call',
+    'I DOOR_BELL: 关闭媒体连接，保留 MQTT 信令以便再次通话'];
+  assert.deepEqual(deviceIdleOutcome(close), {closed: close[1]},
+    'the close command tears the leftover call down');
+  const old = 'I DOOR_BELL: 远端挂断收尾完成: 0 ms';
+  assert.equal(deviceIdleOutcome([old]), undefined,
+    'an older teardown in the serial tail does not prove this close finished');
+  const fresh = 'I DOOR_BELL: 远端挂断收尾完成: 5 ms';
+  assert.deepEqual(deviceIdleOutcome([old, 'I DOOR_BELL: User closing call', fresh]), {closed: fresh});
 });
 
 test('setup evidence retains early cell and TURN events across serial tail rotation', () => {

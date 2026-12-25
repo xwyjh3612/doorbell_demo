@@ -34,6 +34,19 @@ export function findCrossedStop(lines) {
   return lines.find(line => crossedStop.test(line));
 }
 
+// The close command confirms an idle device, or tears the leftover call down.
+// Only teardown lines after "User closing call" prove that this close finished;
+// an older teardown still in the serial tail belongs to a previous call.
+export function deviceIdleOutcome(lines) {
+  const idle = lines.find(line => /当前已经空闲，忽略挂断请求/.test(line));
+  if (idle) return {idle};
+  const start = lines.findIndex(line => /User closing call/.test(line));
+  if (start < 0) return;
+  const after = lines.slice(start);
+  const closed = after.find(line => /关闭媒体连接/.test(line)) ?? findMediaClose(after);
+  return closed ? {closed} : undefined;
+}
+
 export function offerOrigin(sdp) {
   const origin = typeof sdp === 'string' && /^o=\S+ (\d+ \d+) /m.exec(sdp);
   return origin ? origin[1] : undefined;

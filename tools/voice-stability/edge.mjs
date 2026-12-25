@@ -9,7 +9,7 @@ import {MediaRecovery,RECOVERY_WINDOW_MS,deviceReceiveRate,edgeJitterBuffer} fro
 import {bounded,recoverPage} from './browser-health.mjs';
 import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
-import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial} from './edge-call-evidence.mjs';
+import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial,deviceIdleOutcome} from './edge-call-evidence.mjs';
 import {openEdgeUdpTrace} from './edge-udp-trace.mjs';
 import {classifyLongCallTermination,unexpectedTransportFailure,firmwareFailure,isTransientRelayLookupFailure,relayPreflightFailure} from './edge-failure.mjs';
 import {MqttDeviceRelay} from './mqtt-device-relay.mjs';
@@ -589,12 +589,24 @@ async function cleanup(a,connectedCall=false) {
 }
 let consecutiveUndelivered=0;
 const noDelivery=/^ESP32没有收到来电 offer$|^网页未?收到设备?来电$|^网页没有收到来电$|^没有全部收到可接听来电$|^设备未先开始呼出$/;
+// A worker that dies mid-call leaves the ESP32 owning the previous peer, so a
+// fresh offer is rejected while that call is still up. Ask for a close before
+// every scenario: an idle device answers "当前已经空闲", a leftover call logs
+// the teardown. Both replies prove the device is ready for the next dial.
+async function ensureIdle(){
+ const started=await mark();
+ await command('cmd close');
+ const outcome=await until(async()=>deviceIdleOutcome(await since(started)),'设备未确认空闲，无法开始本用例',9000);
+ if(outcome.closed)(report.staleCallRecovery??=[]).push({at:new Date().toISOString(),scenario:report.current?.name,closed:outcome.closed.slice(0,26)});
+ await save();
+ return await mark();
+}
 async function run(name,fn,retryTransientRelay=()=>false){
- const a=await mark(),t=Date.now(), offsets=clients.map(c=>c.history.length);
+ let a=await mark(),t=Date.now(), offsets=clients.map(c=>c.history.length);
  report.current={name,start:new Date(t).toISOString()};
  await save();
  let result={name,start:new Date(t).toISOString()};
- try{Object.assign(result,await fn(a,t));result.pass=true;}
+ try{a=await ensureIdle();Object.assign(result,await fn(a,t));result.pass=true;}
  catch(error){
   if(error instanceof MaintenanceStop){
    const beforeClose=await mark();
