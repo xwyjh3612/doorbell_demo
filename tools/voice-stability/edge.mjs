@@ -11,7 +11,7 @@ import {writeReport} from './report-file.mjs';
 import {waitForBrowserOffer} from './browser-dial.mjs';
 import {findCachedOffer,findCrossedStop,findMediaClose,offerOrigin,recordMediaSetupSerial,deviceIdleOutcome} from './edge-call-evidence.mjs';
 import {openEdgeUdpTrace} from './edge-udp-trace.mjs';
-import {classifyLongCallTermination,unexpectedTransportFailure,firmwareFailure,isTransientRelayLookupFailure,relayPreflightFailure} from './edge-failure.mjs';
+import {classifyLongCallTermination,unexpectedTransportFailure,firmwareFailure,isTransientRelayLookupFailure,relayPreflightFailure,signalingFailure} from './edge-failure.mjs';
 import {MqttDeviceRelay} from './mqtt-device-relay.mjs';
 const {chromium,firefox}=createRequire(import.meta.url)('../../build/radar-browser-tools/node_modules/playwright');
 const url='https://voice.2811.top/index2.html?device=189833342344184';
@@ -818,6 +818,10 @@ try {
     if(!Number.isFinite(clock)||Date.now()-clock>30000)throw Error('device console inactive');
     const lastBoot=lines.findLastIndex(l=>/rst:0x|Guru Meditation/.test(l));
     if(lastBoot>=0 && !lines.slice(lastBoot+1).some(l=>/RADAR_TELEMETRY: published|MQTT.*订阅成功/.test(l)))throw Error('device still reconnecting after reset');
+    // A broker outage drops the device's signaling session, after which every
+    // dial fails with a delivery error. Report it as a service outage and wait
+    // for the reconnect instead of recording a run of fake scenario failures.
+    const signaling=signalingFailure(lines);if(signaling)throw Error(signaling);
     if(consecutiveUndelivered>=3){await verifySignaling(); consecutiveUndelivered=0;}
     if(outage){outage.restored=new Date().toISOString();outage=null;await save();}
     readiness='online';await snapshot();return true;

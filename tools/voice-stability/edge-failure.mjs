@@ -4,6 +4,26 @@ export const firmwareFailure =
 const peerClosed = /PeerConnectionState: [18](?!\d)/;
 const relayUnavailable = /^(?:呼叫|接听)失败：没有取得可用的中继地址$/;
 const relayHostLookupError = /^(?:STUN|TURN) host lookup received error\.?$/i;
+const signalingUp = /语音对讲服务已连接|MQTT_SIG: MQTT connected\b/;
+const signalingDown = /MQTT connect failed|No PING_RESP|连接服务失败，将退避重试|通话中 MQTT 重连失败/;
+
+// When the signaling broker is unreachable the ESP32 loses its MQTT session and
+// every scenario then fails with a delivery error instead of the real cause.
+// The serial tail keeps the newest lines, so a failure still present after the
+// last success means the device is disconnected right now.
+export function signalingFailure(lines) {
+  let index = -1, down = false;
+  for (let i = 0; i < lines.length; ++i) {
+    if (signalingUp.test(lines[i])) {
+      index = i;
+      down = false;
+    } else if (signalingDown.test(lines[i])) {
+      index = i;
+      down = true;
+    }
+  }
+  return index >= 0 && down ? '设备信令未连接（MQTT 正在重连）' : null;
+}
 
 export function classifyLongCallTermination(lines) {
   return {

@@ -4,6 +4,7 @@ import {
   classifyLongCallTermination,
   isTransientRelayLookupFailure,
   relayPreflightFailure,
+  signalingFailure,
   unexpectedTransportFailure,
 } from '../tools/voice-stability/edge-failure.mjs';
 
@@ -86,4 +87,34 @@ test('relay preflight accepts a public relay candidate and rejects an empty resu
     candidates: [],
     errors: [{code: 701, text: 'TURN allocate timeout.'}],
   }), '网页 ICE 预检未取得公网中继地址');
+});
+
+test('a reconnected broker clears the signaling failure', () => {
+  assert.equal(signalingFailure([
+    'I (123) WIFI_MQTT: MQTT connect failed',
+    'I (124) WIFI_MQTT: 连接服务失败，将退避重试（1）',
+    'I (125) WIFI_MQTT: 语音对讲服务已连接',
+    'I (126) MQTT_SIG: MQTT connected; restoring signaling on worker',
+  ]), null);
+});
+
+test('a dropped signaling session is reported as a broker outage', () => {
+  for (const down of [
+    'I (127) WIFI_MQTT: MQTT connect failed',
+    'E (128) WIFI_MQTT: No PING_RESP, disconnected',
+    'I (129) WIFI_MQTT: 连接服务失败，将退避重试（2）',
+    'E (130) MQTT_SIG: 通话中 MQTT 重连失败',
+  ]) {
+    assert.equal(signalingFailure([
+      'I (125) WIFI_MQTT: 语音对讲服务已连接',
+      down,
+    ]), '设备信令未连接（MQTT 正在重连）');
+  }
+});
+
+test('a serial tail without signaling history is left to the other checks', () => {
+  assert.equal(signalingFailure([
+    'I (200) webrtc: Send A:20 [100:4800] Recv A:20 [50:2450]',
+    'I (201) WIFI_ICE: Joined fragmented DTLS ClientHello: 267 -> 1442 bytes',
+  ]), null);
 });
