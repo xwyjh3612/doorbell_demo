@@ -594,9 +594,15 @@ const noDelivery=/^ESP32没有收到来电 offer$|^网页未?收到设备?来电
 // every scenario: an idle device answers "当前已经空闲", a leftover call logs
 // the teardown. Both replies prove the device is ready for the next dial.
 async function ensureIdle(){
- const started=await mark();
- await command('cmd close');
- const outcome=await until(async()=>deviceIdleOutcome(await since(started)),'设备未确认空闲，无法开始本用例',9000);
+ let outcome;
+ // The bridge keeps only a short serial tail, so a confirmation line can
+ // rotate out between polls. Re-send the close a few times before failing.
+ for(let attempt=1;attempt<=3&&!outcome;attempt++){
+  const started=await mark();
+  await command('cmd close');
+  try{outcome=await until(async()=>deviceIdleOutcome(await since(started)),'设备未确认空闲',2500);}
+  catch(error){if(attempt===3)throw Error('设备未确认空闲，无法开始本用例');}
+ }
  if(outcome.closed)(report.staleCallRecovery??=[]).push({at:new Date().toISOString(),scenario:report.current?.name,closed:outcome.closed.slice(0,26)});
  await save();
  return await mark();
