@@ -412,6 +412,21 @@ async function linked(c,a){
   }
  },'没有在时限内建立双向媒体',17000);
 }
+// A signaling outage can stop the hangup bye from reaching the device, which
+// would leave an otherwise healthy call up and fail the scenario. Confirm the
+// teardown on the serial bridge before reporting the hangup as lost.
+async function confirmHangup(before){
+ try{
+  return await until(async()=>findMediaClose(await since(before)),'ESP32未记录媒体关闭',7000);
+ }catch(error){
+  const started=await mark();
+  await command('cmd close').catch(()=>{});
+  const line=await until(async()=>findMediaClose(await since(started)),'ESP32未确认挂断',7000).catch(()=>{throw error;});
+  (report.hangupSerialRecovery??=[]).push({at:new Date().toISOString(),scenario:report.current?.name,closed:line.slice(0,26)});
+  await save();
+  return line;
+ }
+}
 async function hold(c,a,connectedAt,whileActive=async()=>{}){
  let sideError;
  const side=whileActive().catch(e=>{sideError=e;});
@@ -430,19 +445,7 @@ async function hold(c,a,connectedAt,whileActive=async()=>{}){
  await side;
  assert.equal(p.peer,'connected','未保持到计划挂断');
  assert((await since(a)).some(line=>audio.test(line)),'未观察到双向 RTP 统计');
- const closed=await until(async()=>findMediaClose(await since(beforeHangup)),'ESP32未记录媒体关闭',7000)
-  .catch(async error=>{
-   // The browser has hung up, but a signaling outage can stop that bye from
-   // reaching the device, which would then leave the call up and fail an
-   // otherwise healthy 30 minute call. Confirm the teardown on the serial
-   // bridge before reporting the hangup as lost.
-   const started=await mark();
-   await command('cmd close').catch(()=>{});
-   const line=await until(async()=>findMediaClose(await since(started)),'ESP32未确认挂断',7000).catch(()=>{throw error;});
-   (report.hangupSerialRecovery??=[]).push({at:new Date().toISOString(),scenario:report.current?.name,closed:line.slice(0,26)});
-   await save();
-   return line;
-  });
+ const closed=await confirmHangup(beforeHangup);
  if(sideError)throw sideError;
  const rtp=(await since(a)).findLast(line=>audio.test(line));
  return {holdMs:hangupAt-connectedAt,bidirectional:true,rtpEvidence:rtp||null,hangup:true,hangupMs:Date.now()-hangupAt,closed:closed.slice(0,26)};
@@ -577,7 +580,7 @@ async function steadyCall(c,a){
  }
  const before=await mark(), end=Date.now();
  await click(c,'btnHangup');
- await until(async()=>findMediaClose(await since(before)),'ESP32未记录媒体关闭',7000);
+ await confirmHangup(before);
  return {holdMs:end-started,bidirectional:true,hangup:true,hangupMs:Date.now()-end,samples};
 }
 const waitOffer=async(a,candidates)=>{
